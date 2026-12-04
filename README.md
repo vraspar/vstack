@@ -1,99 +1,94 @@
 # vstack
 
-vstack gives Claude Code and Codex the same skills and working-style rules. It helps you review changes, learn from corrections, and keep track of your coding sessions and pull requests.
-
-It has four parts:
-
-- **Review** checks a PR, local change, or another review. If the agent wrote the change, it asks the other tool for a review: Codex reviews Claude's work, and Claude reviews Codex's.
-- **Learn** finds corrections you made and proposes changes to prevent the same mistakes. You approve each change.
-- **Tofu** puts your Claude Code and Codex sessions and GitHub pull requests in one inbox. It can also start, message, and stop sessions when you ask.
-- **Working style** gives both tools the same rules for how to communicate, ask for decisions, and work with you.
-
-Your repos keep their own rules. vstack adds your personal rules across them.
+Turn a Mac mini (or any always-on machine) into your personal agent stack for Claude Code and Codex. It runs on the Claude and ChatGPT subscriptions you already pay for, with no API keys. Start, watch, review, and improve your coding agents from the Claude app, iMessage, or Discord.
 
 ## Install
 
-You need Git, Bash, Node.js 24.2 or later, and curl. Install Claude Code and Codex separately.
+Requires Git, Bash, curl, and Node.js 24.2 or later. Install Claude Code and Codex separately.
 
-```sh
+```bash
 curl -fsSL https://raw.githubusercontent.com/vraspar/vstack/main/install.sh | bash
 ```
 
-The installer clones vstack to `~/.local/share/vstack` and links the skills and the `vstack` command. It asks separately whether to install the working-style rules and Tofu status hooks. Both default to no.
+To install from a local checkout instead, run `./install.sh`.
 
-If you already have a checkout, run `./install.sh` from it. This uses that checkout without cloning or pulling.
+The installer clones vstack to `~/.local/share/vstack` (or updates that clone) and puts the `vstack` command in `~/.local/bin`. If `~/.local/bin` is not on your `PATH`, it adds it to your shell startup file; open a new terminal afterward. It also makes the skills available in Claude Code (`/vstack:tofu`, `/vstack:review`, `/vstack:learn`) and in Codex.
 
-If the installer adds `~/.local/bin` to your PATH, open a new terminal to use the `vstack` command. You can also use `~/.local/bin/vstack` in the current terminal.
+In a terminal, the installer asks two yes/no questions, both defaulting to no: add the shared working-style rules, and add the Tofu status hooks. Without a terminal it skips both; run `vstack setup` later to add them. Setup keeps your existing settings and saves a backup under `~/.local/state/vstack/backups` before its first edit to any existing file. Codex asks you to trust new hooks once (`/hooks` in the CLI, or Settings > Hooks in the app).
 
-Without a terminal, the installer skips both optional parts. To add them later, run:
+Start Tofu:
 
-```sh
-vstack setup
-```
-
-Setup adds the working-style rules and Tofu hooks while keeping your existing settings. Review and trust the new Codex hooks in `/hooks` in the CLI or **Settings > Hooks** in the app. Open a new session to use them.
-
-## Use the skills
-
-In Claude Code, use `/vstack:review`, `/vstack:learn`, or `/vstack:tofu`. Codex discovers the same skills and can use them when you ask.
-
-For example:
-
-- Ask for a review of a PR or local change. Review checks the code, docs, tests, and user experience. It reports findings by impact and reads the existing CI results.
-- Ask what you corrected during a session. Learn groups the lessons and proposes changes to skills, rules, or checks.
-- Ask Tofu for your inbox. It shows what needs you, what is in progress, and what is new.
-
-See the full instructions for [review](skills/review/SKILL.md), [learn](skills/learn/SKILL.md), and [Tofu](skills/tofu/SKILL.md).
-
-## Use Tofu
-
-Tofu reads session status from the machine where it runs. It also reads your GitHub pull requests and checks. To see PR data, install the GitHub CLI and sign in with `gh auth login`.
-
-```sh
-vstack inbox
-```
-
-The inbox shows sessions waiting for input, PRs that need review or are ready to merge, and work still in progress. Tofu does not merge PRs. You decide when to merge.
-
-You can also list sessions and inspect one:
-
-```sh
-vstack list
-vstack status SESSION_ID
-```
-
-Add `--all` to include older sessions or `--json` for JSON output.
-
-### Talk to Tofu
-
-To use Tofu from the Claude app, install the optional status hooks and run:
-
-```sh
+```bash
 vstack tofu
 ```
 
-This starts a Claude Code Remote Control session with a local watcher. Open the session in the Claude app and ask Tofu for your inbox or to start, message, or stop a session. The watcher checks for changes every 60 seconds without using a model while it waits.
+The first run installs the watcher's npm dependencies. You need Claude Code on `PATH` and a Claude account with Remote Control. For PRs to appear in your inbox, sign in to the GitHub CLI (`gh auth login`).
 
-The launcher needs Claude Code on your PATH, a signed-in Claude account with Remote Control access, and npm on the first run. You can also connect iMessage or Discord. See the [Tofu guide](tofu/README.md) for setup, session controls, and current limitations.
+## How it works
 
-## Update or uninstall
+### Tofu, your chief of staff
 
-```sh
-vstack update
+Tofu keeps one inbox of your Claude Code sessions, your Codex sessions, and your GitHub PRs. It groups them into **Needs you** (sessions waiting for permission or input, PRs that need your review, and your PRs that are ready to merge), **In progress**, and **New**.
+
+On request, Tofu starts a new Claude Code or Codex session on a fresh branch in its own worktree, sends a message to an existing session, or stops a run it started. It never merges, labels, or posts on GitHub; merging stays with you.
+
+A watcher checks the inbox every 60 seconds without using a model and pings Tofu when something new needs you, so Tofu costs nothing while it waits.
+
+### Your existing subscriptions, no API keys
+
+Tofu runs sessions with `claude -p` and `codex exec`, which use your own Claude Code and Codex sign-ins. A Claude or ChatGPT subscription works with no API key. On an always-on machine like a Mac mini, run `claude setup-token` to give Claude Code a long-lived sign-in.
+
+### Talk to Tofu from the Claude app, iMessage, or Discord
+
+By default, you talk to Tofu from the Claude app through Remote Control. You can also connect iMessage and Discord using Anthropic's official channel plugins.
+
+Install the plugins in Claude Code:
+
+```text
+/plugin install imessage@claude-plugins-official
+/plugin install discord@claude-plugins-official
 ```
 
-Update pulls the installed checkout using Git's fast-forward-only mode. If it cannot fast-forward, it leaves your local work in place.
+Then start Tofu with those channels enabled:
 
-```sh
-vstack uninstall
+```bash
+TOFU_CHANNELS="plugin:imessage@claude-plugins-official plugin:discord@claude-plugins-official" vstack tofu
 ```
 
-Uninstall removes vstack's own links, PATH blocks, rule additions, and hook entries. It keeps your other settings, backups, Tofu data, and checkouts with local work.
+See [tofu/README.md](tofu/README.md) for channel setup details.
 
-Before its first edit to an existing file, vstack saves a backup under `~/.local/state/vstack/backups`.
+### Cross-model review, learning, and shared rules
 
-## How vstack works
+Alongside Tofu, vstack adds three pieces that both Claude Code and Codex share:
 
-vstack leaves approvals and merges to you. It asks before posting as you, spending money, or changing settings, skills, or memory that affect future sessions. Its rules also call for agents to check existing decisions and follow each repo's own instructions.
+- **Cross-model review (`/vstack:review`)**: A strict, evidence-based review of a PR, a local change, or another review (code, PR text, comments, docs, and UX). The other model reviews each change: Codex reviews Claude's work, and Claude reviews Codex's. It sorts findings by impact (blocking, should fix, low-stakes, nit, noise) and reads CI results instead of rerunning CI.
+- **Learning loop (`/vstack:learn`)**: Finds what you corrected in your sessions and proposes one lasting fix per lesson (a hook or check first, then a rule, then memory). Weekly, it merges duplicates and keeps files small. Nothing changes without your yes.
+- **Shared working style (`instructions/working-style.md`)**: One rules file that both tools read in every session: how to write, when to ask, and what to show you. Each repo keeps its own rules; vstack holds only personal rules.
 
-Read the [working-style rules](instructions/working-style.md) and the [design and open questions](docs/PLAN.md).
+## Commands
+
+- `vstack tofu` - start Tofu (installs watcher npm dependencies on first run).
+- `vstack setup` - add the working-style rules and Tofu status hooks.
+- `vstack inbox` - show the grouped inbox (`--all` or `--json`). PR data needs `gh auth login`.
+- `vstack list` - list sessions (`--all` or `--json`).
+- `vstack status SESSION_ID` - show status for one session (`--all` or `--json`).
+- `vstack start claude|codex /path/to/repo "task"` - start a new session on a fresh branch in its own worktree.
+- `vstack send SESSION_ID "message"` - send a message to an existing session.
+- `vstack stop RUN_ID` - stop a run Tofu started.
+- `vstack update` - fast-forward the vstack checkout.
+- `vstack uninstall` - remove vstack's links, `PATH` lines, rule blocks, and hook entries. Keeps your other settings, backups, and Tofu data, and deletes `~/.local/share/vstack` only when it has no local changes.
+
+## Current limits
+
+- **No auto-restart yet**: Tofu runs as an interactive Claude Code session started with `vstack tofu`. Nothing restarts it after a reboot or crash yet.
+- **One machine for now**: Tofu sees sessions on the machine where it runs, plus GitHub PRs. Sessions on another machine (your laptop) do not show up yet.
+- **Channel requirements**: iMessage needs Full Disk Access for the terminal and passes only text and images. Discord needs your own bot.
+
+## Docs
+
+- [skills/tofu/SKILL.md](skills/tofu/SKILL.md) - Tofu skill
+- [skills/review/SKILL.md](skills/review/SKILL.md) - cross-model review skill
+- [skills/learn/SKILL.md](skills/learn/SKILL.md) - session learning skill
+- [instructions/working-style.md](instructions/working-style.md) - shared personal rules for Claude Code and Codex
+- [tofu/README.md](tofu/README.md) - Tofu and channel setup
+- [docs/PLAN.md](docs/PLAN.md) - principles and open questions
