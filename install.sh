@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! command -v git >/dev/null 2>&1; then
+  echo 'vstack requires Git.' >&2
+  exit 1
+fi
+if ! command -v node >/dev/null 2>&1 ||
+   ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major < 24 || (major === 24 && minor < 2) ? 1 : 0)' >/dev/null 2>&1; then
+  echo 'vstack requires Node.js 24.2 or later.' >&2
+  exit 1
+fi
+
+checkout="$HOME/.local/share/vstack"
+
+if [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
+  repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+elif [[ -e $checkout || -L $checkout ]]; then
+  repo=$(cd -- "$checkout" && pwd -P)
+  if [[ ! -f $repo/.claude-plugin/plugin.json || ! -f $repo/tofu/cli/install.ts ]]; then
+    echo "vstack cannot use $checkout because it is not a vstack checkout." >&2
+    exit 1
+  fi
+  git -C "$repo" pull --ff-only
+else
+  mkdir -p -- "$(dirname -- "$checkout")"
+  git clone -- "${VSTACK_REPO_URL:-https://github.com/vraspar/vstack.git}" "$checkout"
+  repo=$(cd -- "$checkout" && pwd -P)
+fi
+
+if [[ ! -f $repo/tofu/cli/install.ts ]]; then
+  echo "vstack cannot find its installer in $repo." >&2
+  exit 1
+fi
+
+node "$repo/tofu/cli/install.ts" install
+
+if ( : </dev/tty ) 2>/dev/null; then
+  choices=()
+  printf 'Add the vstack working-style rules to Claude Code and Codex? [y/N] ' >&2
+  if IFS= read -r answer </dev/tty && [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
+    choices+=(rules)
+  fi
+  printf 'Add the Tofu status hooks to Claude Code and Codex? [y/N] ' >&2
+  if IFS= read -r answer </dev/tty && [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
+    choices+=(hooks)
+  fi
+  if (( ${#choices[@]} )); then
+    node "$repo/tofu/cli/install.ts" setup "${choices[@]}"
+  fi
+else
+  echo 'To add the working-style rules and Tofu status hooks later, run: vstack setup'
+fi

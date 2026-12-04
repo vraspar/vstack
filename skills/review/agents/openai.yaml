@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review"
+  short_description: "Strict PR reviews with evidence and optional nits"
+  default_prompt: "Use $review to review this PR and separate defects, optional nits, and owner decisions."
