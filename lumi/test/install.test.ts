@@ -15,7 +15,7 @@ const codexRules = '.codex/AGENTS.md';
 const claudeConfig = '.claude/settings.json';
 const codexConfig = '.codex/hooks.json';
 const rules = 'instructions/working-style.md';
-const skills = ['review', 'learn', 'tofu'];
+const skills = ['review', 'learn', 'lumi'];
 const skillLinks = ['.claude/skills/vstack', ...skills.map(skill => `.agents/skills/${skill}`)];
 const commandLink = '.local/bin/vstack';
 const claudeEvents = ['UserPromptSubmit', 'Stop', 'Notification'];
@@ -31,7 +31,7 @@ function fixture(t: TestContext) {
   const source = join(root, 'source');
   const checkout = join(home, '.local/share/vstack');
   const command = join(home, commandLink);
-  // Uninstall stops the Tofu tmux sessions. A fake tmux keeps it away from a real Tofu.
+  // Uninstall stops the Lumi tmux sessions. A fake tmux keeps it away from a real Lumi.
   const bin = join(root, 'bin');
   mkdirSync(bin);
   writeFileSync(join(bin, 'tmux'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
@@ -62,7 +62,7 @@ function fixture(t: TestContext) {
   mkdirSync(home);
   mkdirSync(source);
   const files = git(repo, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
-    'install.sh', '.claude-plugin', 'instructions', 'skills', 'tofu/cli', 'tofu/hooks');
+    'install.sh', '.claude-plugin', 'instructions', 'skills', 'lumi/cli', 'lumi/hooks');
   for (const path of files.split('\0').filter(Boolean)) {
     const target = join(source, path);
     mkdirSync(dirname(target), { recursive: true });
@@ -135,7 +135,7 @@ test('an existing checkout adopts a hand installation without adding duplicates'
 
   const legacy = (tool: string, events: string[]): Config => ({
     hooks: Object.fromEntries(events.map(event => [event, [{
-      hooks: [{ type: 'command', command: `'/opt/homebrew/opt/node@24/bin/node' '${join(realpathSync(existing), 'tofu/hooks/status.ts')}' ${tool}`, timeout: 5 }],
+      hooks: [{ type: 'command', command: `'/opt/homebrew/opt/node@24/bin/node' '${join(realpathSync(existing), 'lumi/hooks/status.ts')}' ${tool}`, timeout: 5 }],
     }]])),
   });
   const claude = legacy('claude', claudeEvents);
@@ -195,4 +195,78 @@ test('uninstall removes installed entries and keeps user lines and settings', (t
   assert.deepEqual(lines(codexRules), ['# My Codex rules', laterRule.trim()]);
   assert.deepEqual(readConfig(claudeConfig), { ...config, hooks: { Stop: [originalGroup, { hooks: [userHook] }] } });
   assert.deepEqual(readConfig(codexConfig), {});
+});
+
+test('setup moves hooks from the old tofu path to the Lumi hook, and uninstall removes them', (t) => {
+  const { home, checkout, run, readConfig, writeConfig, install, vstack } = fixture(t);
+  install();
+  // Hooks from before the rename run tofu/hooks/status.ts, which is gone. A hook of another checkout stays.
+  const other = join(home, 'other/vstack');
+  mkdirSync(other, { recursive: true });
+  const oldHook = (root: string, tool: string) => ({
+    type: 'command', command: `'/opt/homebrew/opt/node@24/bin/node' '${join(root, 'tofu/hooks/status.ts')}' ${tool}`, timeout: 5,
+  });
+  const files = [[claudeConfig, 'claude', claudeEvents], [codexConfig, 'codex', codexEvents]] as const;
+  const writeOld = () => {
+    for (const [path, tool, events] of files) {
+      writeConfig(path, { hooks: Object.fromEntries(events.map(event => [event, [
+        { hooks: [oldHook(checkout, tool)] }, { matcher: 'Bash', hooks: [userHook, oldHook(other, tool)] },
+      ]])) });
+    }
+  };
+
+  writeOld();
+  vstack('setup');
+  for (const [path, tool, events] of files) {
+    const { hooks } = readConfig(path);
+    assert.deepEqual(Object.keys(hooks), events);
+    for (const event of events) {
+      const [moved, kept, ...added] = hooks[event];
+      assert.deepEqual(added, []);
+      assert.deepEqual(kept, { matcher: 'Bash', hooks: [userHook, oldHook(other, tool)] });
+      assert.equal(moved.hooks.length, 1);
+      assert.equal(moved.hooks[0].timeout, 5);
+      assert.doesNotMatch(moved.hooks[0].command, /tofu/);
+    }
+    run('/bin/sh', ['-c', hooks.Stop[0].hooks[0].command], JSON.stringify({
+      cwd: home, hook_event_name: 'Stop', session_id: `moved-${tool}`, last_assistant_message: 'The moved hook ran.',
+    }));
+    assert.equal(JSON.parse(vstack('status', `${tool}-moved-${tool}`, '--json')).last_line, 'The moved hook ran.');
+  }
+
+  writeOld();
+  vstack('uninstall');
+  for (const [path, tool, events] of files) {
+    assert.deepEqual(readConfig(path), { hooks: Object.fromEntries(events.map(event => [event, [
+      { matcher: 'Bash', hooks: [userHook, oldHook(other, tool)] },
+    ]])) });
+  }
+});
+
+test('install replaces the tofu links of this checkout and keeps the links of another checkout', (t) => {
+  const { home, checkout, link, install, vstack } = fixture(t);
+  install();
+  // An install from before the rename linked the command to tofu/cli/command.sh and the Codex skill
+  // tofu to skills/tofu. After the update, both targets are gone.
+  const relink = (path: string, target: string) => {
+    rmSync(join(home, path), { force: true });
+    link(path, target);
+  };
+  const other = join(home, 'other/vstack/skills/tofu');
+  mkdirSync(other, { recursive: true });
+  rmSync(join(home, '.agents/skills/lumi'));
+  relink(commandLink, join(checkout, 'tofu/cli/command.sh'));
+  relink('.agents/skills/tofu', other);
+  install();
+  assertSkills(home, checkout);
+  assert.deepEqual(JSON.parse(vstack('list', '--json')), []);
+  assert.equal(readlinkSync(join(home, '.agents/skills/tofu')), other);
+
+  relink('.agents/skills/tofu', join(checkout, 'skills/tofu'));
+  install();
+  assert.equal(lstatSync(join(home, '.agents/skills/tofu'), { throwIfNoEntry: false }), undefined);
+
+  relink('.agents/skills/tofu', join(checkout, 'skills/tofu'));
+  vstack('uninstall');
+  assert.equal(lstatSync(join(home, '.agents/skills/tofu'), { throwIfNoEntry: false }), undefined);
 });

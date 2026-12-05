@@ -5,15 +5,16 @@ import { statusDirectory, type SessionStatus } from '../hooks/status.ts';
 import { createGitHubClient, type InspectedPullRequest, type PullRequest, type PullRequestInspection } from './github.ts';
 import { runInstallCommand } from './install.ts';
 import { sendMessage, startRun, stopRun } from './runs.ts';
+import { readTranscript, type Transcript } from './transcript.ts';
 
 const day = 86_400_000;
 const groups = ['Needs you', 'In progress', 'New'] as const;
 const usage = [
-  'vstack list | status <session-id> | inbox',
+  'vstack list | status <session-id> [--last <n>] | inbox',
   'vstack start <claude|codex> <repo-dir> "<task>" [--name "<name>"]',
   'vstack send <session-id> "<message>"',
   'vstack stop <run-id>',
-  'vstack setup | tofu [--always-on] | update | uninstall',
+  'vstack setup | lumi [--always-on] | update | uninstall',
   'Options are --json and --all.',
 ].join('\n');
 
@@ -132,7 +133,7 @@ function elapsed(updatedAt: string, now: number): string {
   return `${Math.floor(seconds / 86_400)}d`;
 }
 
-function oneLine(value: string): string {
+export function oneLine(value: string): string {
   return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu, ' ').trim();
 }
 
@@ -144,12 +145,18 @@ function sessionLine(session: Session, now: number, id: string): string {
     `${elapsed(session.updated_at, now)} ${id}${transcript}${summary ? ` | ${summary}` : ''}`);
 }
 
-function sessionDetails(session: SessionStatus): string {
-  return [
+function sessionDetails(session: SessionStatus, transcript?: Transcript | null): string {
+  const lines = [
     `Session ${sessionKey(session)}`, `State ${session.state}`, `Folder ${session.cwd}`,
     `Repo ${session.repo ?? 'none'}`, `Branch ${session.branch ?? 'none'}`,
     `Updated ${session.updated_at}`, `Last line ${session.last_line || 'none'}`,
-  ].map(oneLine).join('\n');
+  ];
+  if (transcript === null) lines.push('Transcript not found.');
+  else if (transcript) {
+    lines.push(`Task ${transcript.task ?? 'none'}`,
+      ...transcript.messages.map(({ role, text }) => `${role === 'user' ? 'User' : 'Assistant'} ${text}`));
+  }
+  return lines.map(oneLine).join('\n');
 }
 
 function inboxText(inbox: Inbox, now: number, sessionId: (session: SessionStatus) => string): string {
@@ -173,8 +180,11 @@ export async function runCli(
   // --name comes after the three start arguments, so a task or message can be "--name".
   const start = input.findIndex(arg => !flags.includes(arg));
   const nameAt = input[start] === 'start' ? input.indexOf('--name', start + 4) : -1;
+  const lastAt = input[start] === 'status' ? input.indexOf('--last', start + 1) : -1;
   const name = nameAt < 0 ? undefined : input[nameAt + 1]?.trim();
-  const args = nameAt < 0 ? input : input.toSpliced(nameAt, 2);
+  const last = lastAt < 0 ? undefined : input[lastAt + 1];
+  const optionAt = Math.max(nameAt, lastAt);
+  const args = optionAt < 0 ? input : input.toSpliced(optionAt, 2);
   const commandIndex = args.findIndex(arg => !flags.includes(arg));
   const command = args[commandIndex];
   const actionArity = command === 'start' ? 3 : command === 'send' ? 2 : command === 'stop' ? 1 : 0;
@@ -189,6 +199,7 @@ export async function runCli(
   try {
     if (rest.length || argument?.startsWith('-')) throw new Error(usage);
     if (nameAt >= 0 && (!name || name.startsWith('-'))) throw new Error(usage);
+    if (lastAt >= 0 && !/^[1-9][0-9]*$/.test(last ?? '')) throw new Error(usage);
     if (actionArity) {
       if (argument || action.length !== actionArity || !action[0]) throw new Error(usage);
       const [first, second, third] = action;
@@ -225,7 +236,9 @@ export async function runCli(
     }
     if (command === 'status') {
       const session = findSession(sessions, argument);
-      return output(session, () => sessionDetails(session));
+      if (lastAt < 0) return output(session, () => sessionDetails(session));
+      const transcript = readTranscript(session, Number(last)) ?? null;
+      return output({ ...session, transcript }, () => sessionDetails(session, transcript));
     }
     const inbox = await readInbox(sessions, github ?? createGitHubClient());
     return output(inbox, () => inboxText(inbox, now, sessionId));

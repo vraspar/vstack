@@ -16,20 +16,20 @@ const backups = join(home, '.local/state/vstack/backups');
 const claudeRules = join(home, '.claude/CLAUDE.md');
 const codexRules = join(home, '.codex/AGENTS.md');
 const rules = join(repo, 'instructions/working-style.md');
-const hookScript = join(repo, 'tofu/hooks/status.ts');
+const hookScript = join(repo, 'lumi/hooks/status.ts');
 const links = [
   [join(home, '.claude/skills/vstack'), repo],
-  ...['review', 'learn', 'tofu'].map(skill => [join(home, '.agents/skills', skill), join(repo, 'skills', skill)]),
-  [join(bin, 'vstack'), join(repo, 'tofu/cli/command.sh')],
+  ...['review', 'learn', 'lumi'].map(skill => [join(home, '.agents/skills', skill), join(repo, 'skills', skill)]),
+  [join(bin, 'vstack'), join(repo, 'lumi/cli/command.sh')],
 ];
 const hookFiles = [
   { tool: 'claude', path: join(home, '.claude/settings.json'), events: ['UserPromptSubmit', 'Stop', 'Notification'] },
   { tool: 'codex', path: join(home, '.codex/hooks.json'), events: ['UserPromptSubmit', 'Stop', 'PermissionRequest', 'Interrupt'] },
 ];
-const tofuLabel = 'com.github.vraspar.vstack.tofu';
-const tofuAgent = join(home, 'Library/LaunchAgents', `${tofuLabel}.plist`);
-const tofuSettings = ['PATH', 'VSTACK_HOME', 'VSTACK_CODEX', 'TOFU_CHANNELS', 'TOFU_IMESSAGE_TO'];
-const tofuSessions = ['tofu', 'tofu-watcher'];
+const lumiLabel = 'com.github.vraspar.vstack.lumi';
+const lumiAgent = join(home, 'Library/LaunchAgents', `${lumiLabel}.plist`);
+const lumiSettings = ['PATH', 'VSTACK_HOME', 'VSTACK_CODEX', 'LUMI_CHANNELS', 'LUMI_IMESSAGE_TO'];
+const lumiSessions = ['lumi', 'lumi-watcher'];
 const shell = basename(process.env.SHELL ?? 'sh');
 const configDir = (path: string | undefined, fallback: string) => path && isAbsolute(path) ? path : fallback;
 const bashLogin = ['.bash_profile', '.bash_login', '.profile'].map(path => join(home, path));
@@ -108,7 +108,19 @@ function installRules(refresh = false): void {
   if (read(codexRules)?.trim() !== body.trim()) editBlock(codexRules, label, body, refresh);
 }
 
+// Before Tofu became Lumi, install linked the vstack command to tofu/cli/command.sh and the Codex
+// skill tofu to skills/tofu. Install and uninstall remove such a link of this checkout.
+const oldLinks = [[join(bin, 'vstack'), 'tofu/cli/command.sh'], [join(home, '.agents/skills/tofu'), 'skills/tofu']];
+
+function removeOldLinks(): void {
+  for (const [path, old] of oldLinks) {
+    const target = linkTarget(path);
+    if (target?.endsWith(`/${old}`) && real(target.slice(0, -old.length - 1)) === repo) unlinkSync(path);
+  }
+}
+
 function install(): void {
+  removeOldLinks();
   for (const [path, target] of links) {
     if (present(path) && linkTarget(path) !== target) {
       throw new Error(`vstack cannot add ${path} because that path is already in use.`);
@@ -138,15 +150,23 @@ type Group = { hooks?: Hook[] };
 type Settings = { hooks?: Record<string, Group[]> };
 const object = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value);
 
-function runsStatus(hook: Hook): boolean {
-  if (hook?.type !== 'command' || typeof hook.command !== 'string') return false;
+// Before Tofu became Lumi, the hook ran tofu/hooks/status.ts. Setup points such a hook of this
+// checkout at the new script, and uninstall removes it.
+const oldHookScript = 'tofu/hooks/status.ts';
+
+function statusScript(hook: Hook): 'current' | 'old' | undefined {
+  if (hook?.type !== 'command' || typeof hook.command !== 'string') return;
   const [node, script] = hook.command.match(/'(?:[^']|'\\'')*'|"[^"]*"|\S+/g) ?? [];
-  if (!node || !script) return false;
+  if (!node || !script) return;
   const unquote = (word: string) => word.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") :
     word.startsWith('"') ? word.slice(1, -1) : word;
   const path = unquote(script);
-  return basename(unquote(node)) === 'node' && (path === hookScript || real(path) === hookScript);
+  if (basename(unquote(node)) !== 'node') return;
+  if (path === hookScript || real(path) === hookScript) return 'current';
+  if (path.endsWith(`/${oldHookScript}`) && real(resolve(path, '../../..')) === repo) return 'old';
 }
+
+const runsStatus = (hook: Hook) => statusScript(hook) !== undefined;
 
 function editHooks(path: string, change: (config: Settings) => void): void {
   const source = read(path);
@@ -172,6 +192,9 @@ function installHooks(): void {
         if (hooks[event] === undefined) hooks[event] = [];
         const groups = hooks[event];
         if (!Array.isArray(groups)) throw new Error(`Cannot merge ${event} hooks into ${path}.`);
+        for (const hook of groups.flatMap(group => Array.isArray(group?.hooks) ? group.hooks : [])) {
+          if (statusScript(hook) === 'old') hook.command = `${command} ${tool}`;
+        }
         if (groups.some(group => Array.isArray(group?.hooks) && group.hooks.some(runsStatus))) continue;
         groups.push({ hooks: [{ type: 'command', command: `${command} ${tool}`, timeout: event === 'Interrupt' ? 3 : 5 }] });
       }
@@ -210,52 +233,71 @@ function canRemoveCheckout(): boolean {
 function tmux(...args: string[]) {
   const result = spawnSync('tmux', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
-    throw new Error('Tofu needs tmux. Install it with: brew install tmux');
+    throw new Error('Lumi needs tmux. Install it with: brew install tmux');
   }
   if (result.error) throw result.error;
   return result;
 }
 
-// Tofu runs in a tmux session named tofu, so it needs no open terminal and no prompt at launch.
-// The watcher has its own session, so session tofu ends when Claude Code ends.
-function startTofu(): void {
-  const env = tofuSettings.flatMap(name => process.env[name] ? ['-e', `${name}=${process.env[name]}`] : []);
-  const allowed = ['inbox', 'list', 'status', 'start', 'send', 'stop'].map(command => `Bash(node tofu/cli/vstack.ts ${command} *)`);
-  const channels = process.env.TOFU_CHANNELS?.split(/\s+/).filter(Boolean) ?? [];
-  const sessions = [['tofu', 'claude', '--model', 'sonnet', '--remote-control', 'tofu',
-    '--append-system-prompt-file', join(repo, 'skills/tofu/SKILL.md'), '--allowedTools', ...allowed,
-    ...(channels.length ? ['--channels', ...channels] : [])]];
-  // The watcher texts the user without a model. It runs only when an iMessage address is set.
-  if (process.env.TOFU_IMESSAGE_TO) sessions.push(['tofu-watcher', nodePath(), join(repo, 'tofu/cli/watcher.ts')]);
+// Lumi runs in a tmux session named lumi, so it needs no open terminal and no prompt at launch.
+// The watcher has its own session, so session lumi ends when Claude Code ends.
+// VSTACK_LUMI tells the status hook that a session is Lumi, so Lumi never shows in its own inbox.
+function startLumi(): void {
+  const env = [...lumiSettings.flatMap(name => process.env[name] ? ['-e', `${name}=${process.env[name]}`] : []),
+    '-e', 'VSTACK_LUMI=1'];
+  // The prompt is the skill without its front matter, so it does not start with a dash, plus one line
+  // with the user's own iMessage address. Lumi texts briefs only to that address. tmux refuses a
+  // command of about 16 KB or more, so keep the skill short.
+  const channels = process.env.LUMI_CHANNELS?.split(/\s+/).filter(Boolean) ?? [];
+  // Lumi texts only through the iMessage channel, so the address counts only when that channel is on.
+  const address = channels.some(channel => channel.startsWith('plugin:imessage@')) ?
+    process.env.LUMI_IMESSAGE_TO?.trim() : undefined;
+  const skill = readFileSync(join(repo, 'skills/lumi/SKILL.md'), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+  const prompt = `${skill}\n\n${address ? `The user's iMessage address: ${address}` : "The user's iMessage address is not set."}\n`;
+  const allowed = [
+    ...['inbox', 'list', 'status', 'start', 'send', 'stop'].map(command => `Bash(node lumi/cli/vstack.ts ${command} *)`),
+    ...(address ? ['mcp__plugin_imessage_imessage__reply'] : []),
+  ];
+  const sessions = [
+    // dontAsk denies each tool call that would otherwise ask for approval, so no permission dialog waits
+    // for the user, and no watcher line can answer one.
+    ['lumi', 'claude', '--model', 'sonnet', '--remote-control', 'lumi', '--permission-mode', 'dontAsk',
+      '--append-system-prompt', prompt, '--allowedTools', ...allowed,
+      ...(channels.length ? ['--channels', ...channels] : [])],
+    // The watcher checks the inbox without a model and wakes Lumi when something new needs the user.
+    ['lumi-watcher', nodePath(), join(repo, 'lumi/cli/watcher.ts')],
+  ];
   let running = false;
   for (const [name, ...command] of sessions) {
     if (tmux('has-session', '-t', `=${name}`).status === 0) {
-      running ||= name === 'tofu';
+      running ||= name === 'lumi';
       continue;
     }
     const result = tmux('new-session', '-d', '-s', name, '-c', repo, ...env, ...command);
-    if (result.status !== 0) throw new Error(`Cannot start Tofu. ${result.stderr.trim()}`);
+    if (result.status !== 0) throw new Error(`Cannot start Lumi. ${result.stderr.trim()}`);
   }
-  console.log(`Tofu ${running ? 'is running' : 'started'}. To open it, run: tmux attach -t tofu`);
+  console.log(`Lumi ${running ? 'is running' : 'started'}. To open it, run: tmux attach -t =lumi`);
+  // Claude Code asks once whether the user trusts the folder, and Lumi waits until the user answers.
+  if (!running) console.log(`The first time, Claude Code asks whether you trust ${repo}. Open Lumi, choose "Yes, I trust this folder", then press Ctrl-b d.`);
 }
 
 const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-// The LaunchAgent starts Tofu at login and restarts it at 04:00, so each day starts a new conversation.
-// It keeps the PATH and Tofu settings of the shell that turned it on.
+// The LaunchAgent starts Lumi at login and restarts it at 04:00, so each day starts a new conversation.
+// It keeps the PATH and Lumi settings of the shell that turned it on.
 function alwaysOn(): void {
   tmux('-V');
-  const log = join(resolve(vstackHome()), 'tofu.log');
-  const kill = 'tmux kill-session -t =tofu 2>/dev/null; tmux kill-session -t =tofu-watcher 2>/dev/null';
-  const restart = ['/bin/sh', '-c', `${kill}; exec "$0" "$1" tofu`,
-    nodePath(), join(repo, 'tofu/cli/vstack.ts')];
-  const env = tofuSettings.filter(name => process.env[name])
+  const log = join(resolve(vstackHome()), 'lumi.log');
+  const kill = 'tmux kill-session -t =lumi 2>/dev/null; tmux kill-session -t =lumi-watcher 2>/dev/null';
+  const restart = ['/bin/sh', '-c', `${kill}; exec "$0" "$1" lumi`,
+    nodePath(), join(repo, 'lumi/cli/vstack.ts')];
+  const env = lumiSettings.filter(name => process.env[name])
     .map(name => `<key>${name}</key><string>${xml(process.env[name]!)}</string>`);
   const plist = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
     '<plist version="1.0"><dict>',
-    `<key>Label</key><string>${tofuLabel}</string>`,
+    `<key>Label</key><string>${lumiLabel}</string>`,
     `<key>ProgramArguments</key><array>${restart.map(arg => `<string>${xml(arg)}</string>`).join('')}</array>`,
     `<key>EnvironmentVariables</key><dict>${env.join('')}</dict>`,
     '<key>RunAtLoad</key><true/>',
@@ -267,28 +309,29 @@ function alwaysOn(): void {
     '',
   ].join('\n');
   mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
-  mkdirSync(dirname(tofuAgent), { recursive: true });
-  writeFileSync(tofuAgent, plist, { mode: 0o644 });
+  mkdirSync(dirname(lumiAgent), { recursive: true });
+  writeFileSync(lumiAgent, plist, { mode: 0o644 });
   const domain = `gui/${process.getuid!()}`;
-  spawnSync('launchctl', ['bootout', `${domain}/${tofuLabel}`], { stdio: 'ignore' });
-  const result = spawnSync('launchctl', ['bootstrap', domain, tofuAgent], { encoding: 'utf8' });
+  spawnSync('launchctl', ['bootout', `${domain}/${lumiLabel}`], { stdio: 'ignore' });
+  const result = spawnSync('launchctl', ['bootstrap', domain, lumiAgent], { encoding: 'utf8' });
   if (result.error || result.status !== 0) {
-    throw new Error(`Cannot load ${tofuAgent}. ${result.stderr?.trim() || result.error?.message || ''}`.trim());
+    throw new Error(`Cannot load ${lumiAgent}. ${result.stderr?.trim() || result.error?.message || ''}`.trim());
   }
-  console.log('Tofu restarts now. It also starts at login and restarts at 04:00 every day.');
+  console.log('Lumi restarts now. It also starts at login and restarts at 04:00 every day.');
 }
 
 function uninstall(): void {
-  if (present(tofuAgent)) {
-    spawnSync('launchctl', ['bootout', `gui/${process.getuid!()}/${tofuLabel}`], { stdio: 'ignore' });
-    rmSync(tofuAgent, { force: true });
+  if (present(lumiAgent)) {
+    spawnSync('launchctl', ['bootout', `gui/${process.getuid!()}/${lumiLabel}`], { stdio: 'ignore' });
+    rmSync(lumiAgent, { force: true });
   }
-  for (const name of tofuSessions) spawnSync('tmux', ['kill-session', '-t', `=${name}`], { stdio: 'ignore' });
+  for (const name of lumiSessions) spawnSync('tmux', ['kill-session', '-t', `=${name}`], { stdio: 'ignore' });
   for (const { path } of hookFiles) editHooks(path, removeHooks);
   for (const path of [claudeRules, codexRules]) {
     if (linkTarget(path) !== rules) editBlock(path, 'working style');
   }
   for (const path of profiles) editBlock(path, 'PATH');
+  removeOldLinks();
   for (const path of [...links.map(([path]) => path), codexRules]) {
     const target = linkTarget(path);
     if (target === repo || target?.startsWith(repo + '/')) unlinkSync(path);
@@ -309,16 +352,16 @@ function setup(choices: string[]): void {
 
 export function runInstallCommand(args: string[]): number | undefined {
   const [command, ...rest] = args;
-  if (!['setup', 'update', 'uninstall', 'tofu'].includes(command)) return undefined;
-  const always = command === 'tofu' && rest.length === 1 && rest[0] === '--always-on';
+  if (!['setup', 'update', 'uninstall', 'lumi'].includes(command)) return undefined;
+  const always = command === 'lumi' && rest.length === 1 && rest[0] === '--always-on';
   if (rest.length && !always) {
-    console.error(`Usage: vstack ${command}${command === 'tofu' ? ' [--always-on]' : ''}`);
+    console.error(`Usage: vstack ${command}${command === 'lumi' ? ' [--always-on]' : ''}`);
     return 1;
   }
   try {
-    if (command === 'tofu') {
+    if (command === 'lumi') {
       if (always) alwaysOn();
-      else startTofu();
+      else startLumi();
       return 0;
     }
     if (command === 'update') {

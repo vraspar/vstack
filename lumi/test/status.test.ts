@@ -16,11 +16,13 @@ function fixture(t: TestContext) {
   const transcript = join(root, "transcript.jsonl");
   mkdirSync(cwd);
 
-  function run(tool: SessionStatus["tool"], input: string | object): void {
+  function run(tool: SessionStatus["tool"], input: string | object, settings: NodeJS.ProcessEnv = {}): void {
+    const env = { ...process.env, VSTACK_HOME: home, GIT_CEILING_DIRECTORIES: root, ...settings };
+    if (!settings.VSTACK_LUMI) delete env.VSTACK_LUMI;
     const result = spawnSync(process.execPath, [hook, tool], {
       input: typeof input === "string" ? input : JSON.stringify(input),
       encoding: "utf8",
-      env: { ...process.env, VSTACK_HOME: home, GIT_CEILING_DIRECTORIES: root },
+      env,
       timeout: 3000,
     });
     assert.equal(result.error, undefined);
@@ -118,4 +120,14 @@ test("the hook exits quietly on invalid input and status write failures", (t) =>
   writeFileSync(home, "status directory is not writable here");
   run("claude", { session_id: "blocked", cwd, hook_event_name: "Stop" });
   assert.equal(readFileSync(home, "utf8"), "status directory is not writable here");
+});
+
+test("the hook writes nothing in Lumi's own session", (t) => {
+  const { root, cwd, run } = fixture(t);
+  for (const tool of ["claude", "codex"] as const) {
+    for (const hook_event_name of ["UserPromptSubmit", "Stop"]) {
+      run(tool, { session_id: "lumi-session", cwd, hook_event_name, last_assistant_message: "Which session?" }, { VSTACK_LUMI: "1" });
+    }
+  }
+  assert.deepEqual(readdirSync(root), ["project"]);
 });

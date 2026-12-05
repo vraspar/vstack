@@ -17,7 +17,8 @@ if [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
   repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 elif [[ -e $checkout || -L $checkout ]]; then
   repo=$(cd -- "$checkout" && pwd -P)
-  if [[ ! -f $repo/.claude-plugin/plugin.json || ! -f $repo/tofu/cli/install.ts ]]; then
+  # A clone from before the Tofu-to-Lumi rename has tofu/ until the pull below.
+  if [[ ! -f $repo/.claude-plugin/plugin.json || ( ! -f $repo/lumi/cli/install.ts && ! -f $repo/tofu/cli/install.ts ) ]]; then
     echo "vstack cannot use $checkout because it is not a vstack checkout." >&2
     exit 1
   fi
@@ -28,12 +29,12 @@ else
   repo=$(cd -- "$checkout" && pwd -P)
 fi
 
-if [[ ! -f $repo/tofu/cli/install.ts ]]; then
+if [[ ! -f $repo/lumi/cli/install.ts ]]; then
   echo "vstack cannot find its installer in $repo." >&2
   exit 1
 fi
 
-node "$repo/tofu/cli/install.ts" install
+node "$repo/lumi/cli/install.ts" install
 
 if ( : </dev/tty ) 2>/dev/null; then
   choices=()
@@ -41,13 +42,13 @@ if ( : </dev/tty ) 2>/dev/null; then
   if IFS= read -r answer </dev/tty && [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
     choices+=(rules)
   fi
-  printf 'Add the Tofu status hooks to Claude Code and Codex? [y/N] ' >&2
+  printf 'Add the Lumi status hooks to Claude Code and Codex? [y/N] ' >&2
   if IFS= read -r answer </dev/tty && [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
     choices+=(hooks)
   fi
   if (( ${#choices[@]} )); then
-    node "$repo/tofu/cli/install.ts" setup "${choices[@]}"
+    node "$repo/lumi/cli/install.ts" setup "${choices[@]}"
   fi
 else
-  echo 'To add the working-style rules and Tofu status hooks later, run: vstack setup'
+  echo 'To add the working-style rules and Lumi status hooks later, run: vstack setup'
 fi

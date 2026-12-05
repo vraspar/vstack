@@ -138,7 +138,8 @@ function writeStatus(directory: string, path: string, status: SessionStatus): vo
 function runHook(tool: Tool): void {
   try {
     const event = parseObject(readFileSync(0, "utf8"));
-    if (!event) return;
+    // `vstack lumi` sets VSTACK_LUMI for Lumi's own session, so Lumi never shows in its own inbox.
+    if (!event || process.env.VSTACK_LUMI) return;
     const { session_id, cwd } = event;
     const state = eventState(tool, event);
     if (!state || typeof cwd !== "string" || !cwd ||

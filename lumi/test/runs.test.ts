@@ -15,7 +15,8 @@ const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('nod
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
+const lumi = process.env.VSTACK_LUMI ? { lumi: process.env.VSTACK_LUMI } : {};
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: process.cwd(), args, ...lumi }) + '\\n');
 const agents = existsSync(${JSON.stringify(agents)}) ? JSON.parse(readFileSync(${JSON.stringify(agents)}, 'utf8')) : [];
 const save = () => writeFileSync(${JSON.stringify(agents)}, JSON.stringify(agents));
 if (args[0] === 'agents') {
@@ -58,7 +59,8 @@ const finish = status => {
 };
 createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line);
-  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ pid: process.pid, cwd: process.cwd(), message }) + '\\n');
+  const lumi = process.env.VSTACK_LUMI ? { lumi: process.env.VSTACK_LUMI } : {};
+  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ pid: process.pid, cwd: process.cwd(), message, ...lumi }) + '\\n');
   const { id, method, params } = message;
   if (method === 'initialize') send({ id, result: { userAgent: 'fake' } });
   else if (method === 'thread/start') send({ id, result: { thread: { id: 'thread-new', name: null } } });
@@ -239,6 +241,19 @@ test('Codex start names a new app-server thread, logs the reply, and ends the ap
   assert.equal(calls[0].cwd, worktree);
   assert.equal(readFileSync(run.log, 'utf8'), 'Reply: Write the docs\n');
   assert.equal(isLive(calls[0].pid), false);
+});
+
+test('the sessions that Lumi starts do not inherit VSTACK_LUMI', async (t) => {
+  const { repo, clone, finished, claudeCalls, codexCalls } = fixture(t);
+  clone();
+  process.env.VSTACK_LUMI = '1';
+  t.after(() => { delete process.env.VSTACK_LUMI; });
+  await startRun('claude', repo, 'Fix the build');
+  const codex = await startRun('codex', repo, 'Write the docs');
+  assert.ok(await finished(codex.id));
+  const launches = [...claudeCalls().filter(({ args }) => args[0] !== 'agents'), ...codexCalls()];
+  assert.ok(launches.length > 1);
+  assert.deepEqual(launches.filter(call => 'lumi' in call), []);
 });
 
 test('stop interrupts a running Codex turn', async (t) => {

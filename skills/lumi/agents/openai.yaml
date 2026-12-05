@@ -1,0 +1,4 @@
+interface:
+  display_name: "Lumi"
+  short_description: "Read the inbox and act on session requests"
+  default_prompt: "Use $lumi to show me what needs my input."

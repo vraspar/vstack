@@ -1,6 +1,6 @@
 {
   "name": "vstack",
-  "description": "vrajang's agent stack for Claude Code and Codex: review, learning and the Tofu chief of staff.",
+  "description": "vrajang's agent stack for Claude Code and Codex: review, learning and the Lumi chief of staff.",
   "version": "0.1.0",
   "keywords": ["review", "learning", "chief-of-staff"]
 }

@@ -149,6 +149,13 @@ async function claudeAgents(): Promise<Agent[]> {
   }
 }
 
+// Lumi runs with VSTACK_LUMI set, so its own status hook writes nothing. A session that Lumi starts
+// must not inherit it, or that session would never show in the inbox.
+function sessionEnv(): NodeJS.ProcessEnv {
+  const { VSTACK_LUMI, ...env } = process.env;
+  return env;
+}
+
 // `claude --bg` returns when the session runs in the background. Its output goes to the run log,
 // so a background process that keeps the output open does not hold up the caller.
 async function launchClaude(
@@ -157,7 +164,7 @@ async function launchClaude(
   const { log, fd } = openLog(id);
   let code: number | null;
   try {
-    [code] = await once(spawn('claude', args, { cwd, stdio: ['ignore', fd, fd] }), 'exit');
+    [code] = await once(spawn('claude', args, { cwd, env: sessionEnv(), stdio: ['ignore', fd, fd] }), 'exit');
   } finally {
     closeSync(fd);
   }
@@ -189,7 +196,7 @@ async function launchCodex(id: string, cwd: string, turn: Turn): Promise<Run> {
     worker = fork(fileURLToPath(import.meta.url), [id, cwd, log, JSON.stringify(turn)], {
       cwd,
       detached: true,
-      env: { ...process.env, VSTACK_HOME: resolve(vstackHome()) },
+      env: { ...sessionEnv(), VSTACK_HOME: resolve(vstackHome()) },
       execArgv: [],
       stdio: ['ignore', fd, fd, 'ipc'],
     });
