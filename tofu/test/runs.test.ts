@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,108 +8,312 @@ import { fileURLToPath } from 'node:url';
 import { startRun, stopRun } from '../cli/runs.ts';
 import { runCli } from '../cli/vstack.ts';
 
+// `claude --bg` leaves a background process that keeps the output open until `claude stop`.
+// Resuming a running session starts a copy, and the output names the original first.
+const fakeClaude = (calls: string, agents: string) => `#!${process.execPath}
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
+const agents = existsSync(${JSON.stringify(agents)}) ? JSON.parse(readFileSync(${JSON.stringify(agents)}, 'utf8')) : [];
+const save = () => writeFileSync(${JSON.stringify(agents)}, JSON.stringify(agents));
+if (args[0] === 'agents') {
+  console.log(JSON.stringify(agents));
+} else if (args[0] === 'stop') {
+  const agent = agents.find(agent => agent.id === args[1]);
+  if (!agent) { console.error('No background session ' + args[1]); process.exit(1); }
+  if (agent.pid) process.kill(agent.pid);
+  agent.state = 'stopped';
+  save();
+} else if (process.env.FAKE_UNTRUSTED) {
+  if (process.env.FAKE_HOOK_FILE) writeFileSync('hook-output.txt', 'made by a checkout hook');
+  console.error('Workspace not trusted. Run \`claude\` in ' + process.cwd() + ' once and accept the trust prompt');
+  process.exit(1);
+} else {
+  const resume = args.indexOf('--resume');
+  const running = resume >= 0 && agents.some(agent => agent.sessionId === args[resume + 1] && agent.state === 'working');
+  if (running) console.log(args[resume + 1].slice(0, 8) + ' is running, so this starts a copy.');
+  const sessionId = resume >= 0 && !running ? args[resume + 1] : randomUUID();
+  const name = args.includes('--name') ? args[args.indexOf('--name') + 1] : 'Saved session';
+  const daemon = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+  daemon.unref();
+  agents.push({ id: sessionId.slice(0, 8), cwd: process.cwd(), kind: 'background', sessionId, name, state: 'working', pid: daemon.pid });
+  save();
+  const shown = process.env.FAKE_COLOR ? '\\x1b[1m' + sessionId.slice(0, 8) + '\\x1b[22m' : sessionId.slice(0, 8);
+  console.log('backgrounded · ' + shown + ' · ' + name);
+}
+`;
+
+// A Codex app-server that answers the steps of one turn. A task with "wait" runs until turn/interrupt.
+const fakeCodex = (calls: string) => `#!${process.execPath}
+const { appendFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+if (process.argv[2] !== 'app-server') process.exit(2);
+const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
+let turn;
+const finish = status => {
+  send({ method: 'item/completed', params: { threadId: turn.threadId, turnId: turn.id, item: { type: 'agentMessage', id: 'm1', text: 'Reply: ' + turn.text } } });
+  send({ method: 'turn/completed', params: { threadId: turn.threadId, turn: { id: turn.id, status } } });
+};
+createInterface({ input: process.stdin }).on('line', line => {
+  const message = JSON.parse(line);
+  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ pid: process.pid, cwd: process.cwd(), message }) + '\\n');
+  const { id, method, params } = message;
+  if (method === 'initialize') send({ id, result: { userAgent: 'fake' } });
+  else if (method === 'thread/start') send({ id, result: { thread: { id: 'thread-new', name: null } } });
+  else if (method === 'thread/resume' && params.threadId === 'thread-busy') {
+    send({ id, error: { code: -32600, message: 'thread thread-busy is in use by another process' } });
+  } else if (method === 'thread/resume') send({ id, result: { thread: { id: params.threadId, name: 'Saved thread' } } });
+  else if (method === 'thread/name/set') send({ id, result: {} });
+  else if (method === 'turn/start') {
+    turn = { threadId: params.threadId, id: 'turn-1', text: params.input[0].text };
+    send({ id, result: { turn: { id: turn.id, status: 'inProgress' } } });
+    send({ id: 'question', method: 'item/tool/requestUserInput', params: { threadId: turn.threadId } });
+  } else if (id === 'question' && !method) {
+    if (!turn.text.includes('wait')) finish('completed');
+  } else if (method === 'turn/interrupt') {
+    send({ id, result: {} });
+    finish('interrupted');
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`;
+
 function fixture(t: TestContext) {
   const root = mkdtempSync(fileURLToPath(new URL('.runs-test-', import.meta.url)));
   const home = join(root, 'vstack');
   const repo = join(root, 'repo');
   const bin = join(root, 'bin');
+  const claudeCalls = join(root, 'claude.jsonl');
+  const codexCalls = join(root, 'codex.jsonl');
+  const agents = join(root, 'agents.json');
   const oldHome = process.env.VSTACK_HOME;
+  const oldUserHome = process.env.HOME;
   const oldPath = process.env.PATH;
-  const started: string[] = [];
+  const oldCodex = process.env.VSTACK_CODEX;
   process.env.VSTACK_HOME = home;
+  process.env.HOME = join(root, 'home');
   process.env.PATH = `${bin}:${oldPath}`;
+  mkdirSync(process.env.HOME);
+  delete process.env.VSTACK_CODEX;
   mkdirSync(repo);
   mkdirSync(bin);
-  const tool = `#!${process.execPath}
-const args = process.argv.slice(2);
-console.log(JSON.stringify({ cwd: process.cwd(), pid: process.pid, args }));
-if (args[0] === '-p' && !args.includes('--resume')) setInterval(() => {}, 1000);
-`;
-  for (const name of ['claude', 'codex']) writeFileSync(join(bin, name), tool, { mode: 0o700 });
+  writeFileSync(join(bin, 'claude'), fakeClaude(claudeCalls, agents), { mode: 0o700 });
+  writeFileSync(join(bin, 'codex'), fakeCodex(codexCalls), { mode: 0o700 });
 
-  t.after(async () => {
-    try {
-      for (const id of started) {
-        if (!record(id).finished) await stopRun(id);
-      }
-    } finally {
-      if (oldHome === undefined) delete process.env.VSTACK_HOME;
-      else process.env.VSTACK_HOME = oldHome;
-      process.env.PATH = oldPath;
-      rmSync(root, { recursive: true, force: true });
+  const lines = (path: string) => existsSync(path) ?
+    readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+  t.after(() => {
+    const agentPids = existsSync(agents) ? JSON.parse(readFileSync(agents, 'utf8')).map(({ pid }: { pid: number }) => pid) : [];
+    // Ending a fake app-server also ends the run process that waits on it.
+    for (const pid of new Set([...agentPids, ...lines(codexCalls).map(({ pid }) => pid)])) {
+      if (!Number.isInteger(pid) || pid < 2) continue;
+      try { process.kill(pid); } catch { /* The process has ended. */ }
     }
+    if (oldHome === undefined) delete process.env.VSTACK_HOME;
+    else process.env.VSTACK_HOME = oldHome;
+    process.env.HOME = oldUserHome;
+    if (oldCodex !== undefined) process.env.VSTACK_CODEX = oldCodex;
+    process.env.PATH = oldPath;
+    rmSync(root, { recursive: true, force: true });
   });
 
-  function record(id: string) {
-    return JSON.parse(readFileSync(join(home, 'runs', `${id}.json`), 'utf8'));
-  }
-  function git(...args: string[]) {
-    return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  }
-  return { home, repo, started, record, git };
+  const record = (id: string) => JSON.parse(readFileSync(join(home, 'runs', `${id}.json`), 'utf8'));
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const finished = async (id: string) => {
+    for (let i = 0; i < 80 && !record(id).finished; i++) await delay(50);
+    return record(id).finished === true;
+  };
+  const clone = () => {
+    git('clone', '--quiet', '--shared', fileURLToPath(new URL('../../', import.meta.url)), '.');
+    const base = git('rev-parse', 'HEAD^');
+    git('update-ref', 'refs/remotes/origin/release', base);
+    git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/release');
+    return base;
+  };
+  const isLive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return {
+    home, repo, record, git, clone, finished, isLive,
+    claudeCalls: () => lines(claudeCalls),
+    codexCalls: () => lines(codexCalls),
+    agents: () => JSON.parse(readFileSync(agents, 'utf8')),
+    addAgent: (agent: object) => writeFileSync(agents, JSON.stringify([agent])),
+  };
 }
 
-test('start uses the default branch and stop waits for its child to exit', async (t) => {
-  const { home, repo, started, record, git } = fixture(t);
-  git('clone', '--quiet', '--shared', fileURLToPath(new URL('../../', import.meta.url)), '.');
-  const base = git('rev-parse', 'HEAD^');
-  git('update-ref', 'refs/remotes/origin/release', base);
-  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/release');
-
+test('Claude start runs a named background session from the default branch, and stop uses claude stop', async (t) => {
+  const { home, repo, record, git, clone, isLive, claudeCalls, agents } = fixture(t);
+  const base = clone();
   const task = '--literal $(false)\nnext line';
+
   const launch = await runCli(['start', 'claude', repo, task]);
   assert.equal(launch.code, 0, launch.output);
   const id = launch.output;
-  started.push(id);
   const run = record(id);
+  const [agent] = agents();
   assert.equal(run.worktree, join(home, 'worktrees', id));
-  assert.equal(run.log, join(home, 'runs', `${id}.log`));
-  assert.equal(run.tool, 'claude');
   assert.equal(git('rev-parse', `vstack/${id}`), base);
-  let log = '';
-  for (let i = 0; i < 40; i++) {
-    log = readFileSync(run.log, 'utf8');
-    if (log.endsWith('\n')) break;
-    await delay(25);
-  }
-  assert.deepEqual(JSON.parse(log), { cwd: run.worktree, pid: run.pid, args: ['-p', '--permission-mode', 'auto', '--', task] });
+  assert.deepEqual(claudeCalls()[0], {
+    cwd: run.worktree, args: ['--bg', '--name', 'literal $(false)', '--permission-mode', 'auto', '--', task],
+  });
+  assert.deepEqual([run.tool, run.background_id, run.session_id, run.name],
+    ['claude', agent.id, agent.sessionId, 'literal $(false)']);
+  assert.equal(isLive(agent.pid), true);
 
-  writeFileSync(join(home, 'runs', `${id}.stop`), JSON.stringify({ ...run, pid: process.pid }));
-  await delay(500);
-  assert.equal(record(id).finished, undefined);
   const stop = await runCli(['stop', id]);
   assert.equal(stop.code, 0, stop.output);
+  assert.deepEqual(claudeCalls().at(-1).args, ['stop', agent.id]);
   assert.equal(record(id).finished, true);
+  for (let i = 0; i < 40 && isLive(agent.pid); i++) await delay(25);
+  assert.equal(isLive(agent.pid), false);
   await assert.rejects(stopRun(id), /has ended/);
 
-  const quick = await startRun('codex', repo, task);
-  started.push(quick);
-  for (let i = 0; i < 40 && !record(quick).finished; i++) await delay(25);
-  assert.equal(record(quick).finished, true);
-  assert.deepEqual(JSON.parse(readFileSync(record(quick).log, 'utf8')).args, ['exec', '-c', 'sandbox_mode="workspace-write"', '--', task]);
+  const named = JSON.parse((await runCli(['start', 'claude', repo, 'Fix the login page', '--name', 'Login fix', '--json'])).output);
+  assert.equal(named.name, 'Login fix');
+  assert.equal(claudeCalls().at(-2).args[2], 'Login fix');
 });
 
-test('send passes the saved session ID, message and folder to each tool', async (t) => {
-  const { home, repo } = fixture(t);
+test('Claude start names the folder to trust and removes the new worktree when Claude Code does not trust it', async (t) => {
+  const { home, repo, clone, git } = fixture(t);
+  clone();
+  process.env.FAKE_UNTRUSTED = '1';
+  t.after(() => { delete process.env.FAKE_UNTRUSTED; });
+  const result = await runCli(['start', 'claude', repo, 'Fix the build']);
+  assert.equal(result.code, 1);
+  assert.match(result.output, new RegExp(`Run \`claude\` in ${repo} once`));
+  assert.deepEqual(readdirSync(join(home, 'worktrees')), []);
+  assert.equal(git('branch', '--list', 'vstack/*'), '');
+  assert.equal(git('worktree', 'list').split('\n').length, 1);
+});
+
+test('A failed Claude start keeps a worktree that something changed before Claude refused', async (t) => {
+  const { home, repo, clone, git } = fixture(t);
+  clone();
+  process.env.FAKE_UNTRUSTED = '1';
+  process.env.FAKE_HOOK_FILE = '1';
+  t.after(() => { delete process.env.FAKE_UNTRUSTED; delete process.env.FAKE_HOOK_FILE; });
+  assert.equal((await runCli(['start', 'claude', repo, 'Fix the build'])).code, 1);
+  const [id] = readdirSync(join(home, 'worktrees'));
+  assert.ok(existsSync(join(home, 'worktrees', id, 'hook-output.txt')));
+  assert.notEqual(git('branch', '--list', `vstack/${id}`), '');
+});
+
+test('Claude start reads a colored background ID', async (t) => {
+  const { repo, record, clone, agents } = fixture(t);
+  clone();
+  process.env.FAKE_COLOR = '1';
+  t.after(() => { delete process.env.FAKE_COLOR; });
+  const launch = await runCli(['start', 'claude', repo, 'Fix the build']);
+  assert.equal(launch.code, 0, launch.output);
+  assert.equal(record(launch.output).background_id, agents()[0].id);
+  await runCli(['stop', launch.output]);
+});
+
+test('Codex start names a new app-server thread, logs the reply, and ends the app-server after the turn', async (t) => {
+  const { home, repo, record, clone, finished, isLive, codexCalls } = fixture(t);
+  clone();
+  const run = await startRun('codex', repo, 'Write the docs', 'Docs');
+  assert.ok(await finished(run.id));
+  const worktree = join(home, 'worktrees', run.id);
+  assert.deepEqual(record(run.id), {
+    id: run.id, tool: 'codex', session_id: 'thread-new', name: 'Docs', worktree, log: join(home, 'runs', `${run.id}.log`), finished: true,
+  });
+  const calls = codexCalls();
+  assert.deepEqual(calls.map(({ message }) => message.method ?? message.id), [
+    'initialize', 'initialized', 'thread/start', 'thread/name/set', 'turn/start', 'question',
+  ]);
+  const [, , start, name, turn, answer] = calls.map(({ message }) => message);
+  assert.deepEqual(start.params, { cwd: worktree, sandbox: 'workspace-write', approvalPolicy: 'never' });
+  assert.deepEqual(name.params, { threadId: 'thread-new', name: 'Docs' });
+  assert.deepEqual(turn.params, { threadId: 'thread-new', input: [{ type: 'text', text: 'Write the docs', text_elements: [] }] });
+  assert.ok(answer.error);
+  assert.equal(calls[0].cwd, worktree);
+  assert.equal(readFileSync(run.log, 'utf8'), 'Reply: Write the docs\n');
+  assert.equal(isLive(calls[0].pid), false);
+});
+
+test('stop interrupts a running Codex turn', async (t) => {
+  const { repo, record, clone, isLive, codexCalls } = fixture(t);
+  clone();
+  const run = await startRun('codex', repo, 'wait for the stop');
+  assert.equal(run.name, 'wait for the stop');
+  await delay(300);
+  assert.equal(record(run.id).finished, undefined);
+  await stopRun(run.id);
+  assert.equal(record(run.id).finished, true);
+  const interrupt = codexCalls().find(({ message }) => message.method === 'turn/interrupt');
+  assert.deepEqual(interrupt?.message.params, { threadId: 'thread-new', turnId: 'turn-1' });
+  for (let i = 0; i < 40 && isLive(interrupt.pid); i++) await delay(25);
+  assert.equal(isLive(interrupt.pid), false);
+});
+
+test('send resumes the saved session of each tool in its folder', async (t) => {
+  const { home, repo, record, finished, claudeCalls, codexCalls } = fixture(t);
   const status = join(home, 'status');
   mkdirSync(status, { recursive: true });
-  for (const tool of ['claude', 'codex'] as const) {
-    writeFileSync(join(status, `${tool}-saved.json`), JSON.stringify({
-      tool, session_id: 'saved', cwd: repo, repo: null, branch: null, state: 'idle',
+  const sessions = { claude: '1234abcd-0000-4000-8000-000000000000', codex: 'thread-saved' };
+  for (const [tool, session_id] of Object.entries(sessions)) {
+    writeFileSync(join(status, `${tool}-${session_id}.json`), JSON.stringify({
+      tool, session_id, cwd: repo, repo: null, branch: null, state: 'idle',
       transcript_path: null, updated_at: new Date().toISOString(), last_line: '',
     }));
-    const message = tool === 'claude' ? 'Continue? $(false)' : '--all';
-    const result = await runCli(['send', `${tool}-saved`, message]);
-    assert.equal(result.code, 0, result.output);
-    const log = join(home, 'runs', `${result.output}.log`);
-    let line = '';
-    for (let i = 0; i < 40 && !line.endsWith('\n'); i++) {
-      line = readFileSync(log, 'utf8');
-      await delay(25);
-    }
-    const { cwd, args } = JSON.parse(line);
-    assert.equal(cwd, repo);
-    assert.deepEqual(args, tool === 'claude' ? ['-p', '--permission-mode', 'auto', '--resume', 'saved', message] :
-      ['exec', '-c', 'sandbox_mode="workspace-write"', 'resume', 'saved', '--', message]);
   }
+
+  const claude = JSON.parse((await runCli(['send', `claude-${sessions.claude}`, '--all', '--json'])).output);
+  assert.equal(claude.error, undefined, claude.error);
+  assert.deepEqual(claudeCalls()[0], { cwd: repo, args: ['--bg', '--resume', sessions.claude, '--', '--all'] });
+  assert.deepEqual(claude, { run_id: claude.run_id, session_id: sessions.claude, name: 'Saved session' });
+  assert.equal(record(claude.run_id).background_id, '1234abcd');
+
+  const codex = JSON.parse((await runCli(['send', 'codex-thread-saved', 'Continue? $(false)', '--json'])).output);
+  assert.ok(await finished(codex.run_id));
+  const calls = codexCalls().map(({ message }) => message);
+  assert.equal(calls.some(message => message.method === 'thread/name/set'), false);
+  assert.deepEqual(calls.find(message => message.method === 'thread/resume').params,
+    { threadId: 'thread-saved', sandbox: 'workspace-write', approvalPolicy: 'never' });
+  assert.equal(calls.find(message => message.method === 'turn/start').params.input[0].text, 'Continue? $(false)');
+  assert.deepEqual(codex, { run_id: codex.run_id, session_id: 'thread-saved', name: 'Saved thread' });
+});
+
+test('a Claude follow-up that starts a copy records the copy, so stop leaves the original running', async (t) => {
+  const { home, repo, record, claudeCalls, agents, addAgent } = fixture(t);
+  const original = 'abcdef12-0000-4000-8000-000000000000';
+  mkdirSync(join(home, 'status'), { recursive: true });
+  writeFileSync(join(home, 'status', `claude-${original}.json`), JSON.stringify({
+    tool: 'claude', session_id: original, cwd: repo, repo: null, branch: null, state: 'idle',
+    transcript_path: null, updated_at: new Date().toISOString(), last_line: '',
+  }));
+  addAgent({ id: 'abcdef12', cwd: repo, kind: 'background', sessionId: original, name: 'Original', state: 'working' });
+
+  const sent = JSON.parse((await runCli(['send', `claude-${original}`, '--name', '--json'])).output);
+  assert.equal(sent.error, undefined, sent.error);
+  assert.deepEqual(claudeCalls()[0].args, ['--bg', '--resume', original, '--', '--name']);
+  const copy = agents()[1];
+  assert.match(readFileSync(record(sent.run_id).log, 'utf8'), /abcdef12[\s\S]*backgrounded/);
+  assert.deepEqual([record(sent.run_id).background_id, sent.session_id], [copy.id, copy.sessionId]);
+
+  assert.equal((await runCli(['stop', sent.run_id])).code, 0);
+  assert.deepEqual(claudeCalls().at(-1).args, ['stop', copy.id]);
+  assert.equal(agents()[0].state, 'working');
+});
+
+test('a Codex follow-up on a thread in use elsewhere returns the reason from Codex', async (t) => {
+  const { home, repo } = fixture(t);
+  mkdirSync(join(home, 'status'), { recursive: true });
+  writeFileSync(join(home, 'status', 'codex-thread-busy.json'), JSON.stringify({
+    tool: 'codex', session_id: 'thread-busy', cwd: repo, repo: null, branch: null, state: 'idle',
+    transcript_path: null, updated_at: new Date().toISOString(), last_line: '',
+  }));
+  const result = await runCli(['send', 'codex-thread-busy', 'Continue']);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /^Cannot start codex\. Codex: thread thread-busy is in use by another process\. See /);
 });

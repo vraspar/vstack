@@ -13,4 +13,4 @@
 ## Open questions
 
 - How should session status reach Tofu when it runs on another machine?
-- Can Claude Code resume a session while it is open in Claude Desktop?
+- How can a watcher alert reach the user in a chat with themselves without also reaching Tofu? The iMessage plugin drops only the replies that it sent itself.

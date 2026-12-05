@@ -10,10 +10,10 @@ const day = 86_400_000;
 const groups = ['Needs you', 'In progress', 'New'] as const;
 const usage = [
   'vstack list | status <session-id> | inbox',
-  'vstack start <claude|codex> <repo-dir> "<task>"',
+  'vstack start <claude|codex> <repo-dir> "<task>" [--name "<name>"]',
   'vstack send <session-id> "<message>"',
   'vstack stop <run-id>',
-  'vstack setup | tofu | update | uninstall',
+  'vstack setup | tofu [--always-on] | update | uninstall',
   'Options are --json and --all.',
 ].join('\n');
 
@@ -167,9 +167,14 @@ function inboxText(inbox: Inbox, now: number, sessionId: (session: SessionStatus
 }
 
 export async function runCli(
-  args: string[], { now = Date.now(), github }: { now?: number; github?: GitHub } = {},
+  input: string[], { now = Date.now(), github }: { now?: number; github?: GitHub } = {},
 ): Promise<{ code: number; output: string }> {
   const flags = ['--json', '--all'];
+  // --name comes after the three start arguments, so a task or message can be "--name".
+  const start = input.findIndex(arg => !flags.includes(arg));
+  const nameAt = input[start] === 'start' ? input.indexOf('--name', start + 4) : -1;
+  const name = nameAt < 0 ? undefined : input[nameAt + 1]?.trim();
+  const args = nameAt < 0 ? input : input.toSpliced(nameAt, 2);
   const commandIndex = args.findIndex(arg => !flags.includes(arg));
   const command = args[commandIndex];
   const actionArity = command === 'start' ? 3 : command === 'send' ? 2 : command === 'stop' ? 1 : 0;
@@ -183,18 +188,19 @@ export async function runCli(
   });
   try {
     if (rest.length || argument?.startsWith('-')) throw new Error(usage);
+    if (nameAt >= 0 && (!name || name.startsWith('-'))) throw new Error(usage);
     if (actionArity) {
       if (argument || action.length !== actionArity || !action[0]) throw new Error(usage);
       const [first, second, third] = action;
       if (command === 'start') {
         if ((first !== 'claude' && first !== 'codex') || !second) throw new Error(usage);
-        const id = await startRun(first, second, third);
-        return output({ run_id: id }, () => id);
+        const run = await startRun(first, second, third, name);
+        return output({ run_id: run.id, session_id: run.session_id, name: run.name }, () => run.id);
       }
       if (command === 'send') {
         const session = findSession(readSessions(true, now), first);
-        const id = await sendMessage(session, second);
-        return output({ run_id: id }, () => id);
+        const run = await sendMessage(session, second);
+        return output({ run_id: run.id, session_id: run.session_id, name: run.name }, () => run.id);
       }
       await stopRun(first);
       return output({ run_id: first }, () => `Stopped ${first}`);

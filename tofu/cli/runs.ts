@@ -1,48 +1,63 @@
-import { execFile, fork, spawn } from 'node:child_process';
+import { execFile, fork, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
   closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { vstackHome, type SessionStatus } from '../hooks/status.ts';
 
 type Tool = SessionStatus['tool'];
-type Run = {
+// Each run has a record in ~/.vstack/runs. A Claude run also keeps the ID that `claude --bg` prints.
+export type Run = {
   id: string;
-  pid: number;
   tool: Tool;
+  session_id: string | null;
+  name: string | null;
   worktree: string;
   log: string;
-  command: string[];
+  background_id?: string;
   finished?: true;
+};
+type Turn = { text: string; name?: string; threadId?: string };
+type Agent = { id?: string; kind?: string; sessionId?: string; name?: string };
+type Message = {
+  id?: number | string;
+  method?: string;
+  params?: Record<string, any>;
+  result?: unknown;
+  error?: { code?: number; message?: string };
 };
 
 const exec = promisify(execFile);
 const runPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+// `claude --bg` prints `backgrounded · <id> · <name>`. A resumed copy can also print the ID of the original.
+const backgroundPattern = /\bbackgrounded\W+([0-9a-f]{8})\b/;
 
 function withPrompt(args: string[], prompt: string): string[] {
   return prompt.startsWith('-') ? [...args, '--', prompt] : [...args, prompt];
 }
 
+// A short readable name from the first line of the task. It never starts with "-", so no tool reads it as an option.
+function taskName(task: string): string {
+  const line = task.split(/\r?\n/)
+    .map(part => part.replace(/[\s\u0000-\u001f\u007f]+/g, ' ').replace(/^[\s-]+/, '').trim()).find(Boolean);
+  if (!line) return 'vstack task';
+  if (line.length <= 40) return line;
+  const space = line.lastIndexOf(' ', 40);
+  return line.slice(0, space > 10 ? space : 40);
+}
+
 // The Codex app does not put `codex` on PATH. VSTACK_CODEX can point to another binary.
 const codexApp = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex';
-function binary(tool: Tool): string {
-  if (tool === 'claude') return 'claude';
+function codexBinary(): string {
   if (process.env.VSTACK_CODEX) return process.env.VSTACK_CODEX;
   const onPath = (process.env.PATH ?? '').split(delimiter).some(dir => dir && existsSync(join(dir, 'codex')));
   return onPath || !existsSync(codexApp) ? 'codex' : codexApp;
-}
-
-// A run can edit files in its folder: Claude Code uses auto mode, Codex uses the workspace-write sandbox.
-function runArgs(tool: Tool, prompt: string, resume?: string): string[] {
-  const args = tool === 'claude'
-    ? ['-p', '--permission-mode', 'auto', ...(resume ? ['--resume', resume] : [])]
-    : ['exec', '-c', 'sandbox_mode="workspace-write"', ...(resume ? ['resume', resume] : [])];
-  return withPrompt(args, prompt);
 }
 
 async function git(repo: string, ...args: string[]): Promise<string> {
@@ -89,31 +104,92 @@ function read(path: string): string {
   }
 }
 
-export async function startRun(tool: Tool, repo: string, task: string): Promise<string> {
+function recordPath(id: string): string {
+  return join(resolve(vstackHome()), 'runs', `${id}.json`);
+}
+
+function openLog(id: string): { log: string; fd: number } {
+  const log = join(resolve(vstackHome()), 'runs', `${id}.log`);
+  mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
+  return { log, fd: openSync(log, 'wx', 0o600) };
+}
+
+export async function startRun(tool: Tool, repo: string, task: string, name = taskName(task)): Promise<Run> {
   const id = randomUUID();
   const worktree = join(resolve(vstackHome()), 'worktrees', id);
   const ref = await defaultRef(repo);
   mkdirSync(dirname(worktree), { recursive: true, mode: 0o700 });
-  await git(repo, 'worktree', 'add', '-b', `vstack/${id}`, worktree, ref);
-  return launch(id, tool, worktree, runArgs(tool, task));
+  const branch = `vstack/${id}`;
+  await git(repo, 'worktree', 'add', '-b', branch, worktree, ref);
+  if (tool === 'codex') return launchCodex(id, worktree, { text: task, name });
+  // Claude Code runs in auto mode, so the run can edit files in its worktree.
+  const args = withPrompt(['--bg', '--name', name, '--permission-mode', 'auto'], task);
+  // A Git hook can change the new worktree before Claude starts. Git keeps a changed worktree
+  // without --force, and the branch goes only if it has no new commits.
+  const start = await git(repo, 'rev-parse', ref);
+  const removeWorktree = async () => {
+    await git(repo, 'worktree', 'remove', worktree);
+    if (await git(repo, 'rev-parse', branch) === start) await git(repo, 'branch', '-D', branch);
+  };
+  return launchClaude(id, worktree, args, resolve(repo), name, removeWorktree);
 }
 
-// A message runs in the background like a start, so the caller does not wait for the whole turn.
-export async function sendMessage(session: SessionStatus, message: string): Promise<string> {
-  return launch(randomUUID(), session.tool, session.cwd, runArgs(session.tool, message, session.session_id));
+export async function sendMessage(session: SessionStatus, message: string): Promise<Run> {
+  const id = randomUUID();
+  if (session.tool === 'codex') return launchCodex(id, session.cwd, { text: message, threadId: session.session_id });
+  return launchClaude(id, session.cwd, withPrompt(['--bg', '--resume', session.session_id], message), session.cwd, null);
 }
 
-async function launch(id: string, tool: Tool, cwd: string, args: string[]): Promise<string> {
-  const home = resolve(vstackHome());
-  const log = join(home, 'runs', `${id}.log`);
-  mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
-  const fd = openSync(log, 'wx', 0o600);
+async function claudeAgents(): Promise<Agent[]> {
+  try {
+    const agents = JSON.parse((await exec('claude', ['agents', '--json'])).stdout);
+    return Array.isArray(agents) ? agents : [];
+  } catch {
+    return [];
+  }
+}
+
+// `claude --bg` returns when the session runs in the background. Its output goes to the run log,
+// so a background process that keeps the output open does not hold up the caller.
+async function launchClaude(
+  id: string, cwd: string, args: string[], trusted: string, name: string | null, refused?: () => Promise<void>,
+): Promise<Run> {
+  const { log, fd } = openLog(id);
+  let code: number | null;
+  try {
+    [code] = await once(spawn('claude', args, { cwd, stdio: ['ignore', fd, fd] }), 'exit');
+  } finally {
+    closeSync(fd);
+  }
+  const output = read(log);
+  if (code !== 0) {
+    // Claude did not start, so the new worktree and branch are unused.
+    await refused?.().catch(() => {});
+    if (output.includes('Workspace not trusted')) {
+      throw new Error(`Claude Code does not trust ${trusted}. Run \`claude\` in ${trusted} once, accept the trust prompt, then try again.`);
+    }
+    throw new Error(`Cannot start claude. See ${log}`);
+  }
+  // FORCE_COLOR can put color codes around the ID.
+  const background_id = backgroundPattern.exec(output.replace(/\x1b\[[0-9;]*m/g, ''))?.[1];
+  if (!background_id) throw new Error(`Cannot read the background session ID. See ${log}`);
+  const agent = (await claudeAgents()).find(agent => agent.kind === 'background' && agent.id === background_id);
+  const run: Run = {
+    id, tool: 'claude', session_id: agent?.sessionId ?? null, name: agent?.name ?? name, worktree: cwd, log, background_id,
+  };
+  writeAtomic(recordPath(id), JSON.stringify(run));
+  return run;
+}
+
+// A Codex run is one turn through `codex app-server` in a detached process that writes the run log.
+async function launchCodex(id: string, cwd: string, turn: Turn): Promise<Run> {
+  const { log, fd } = openLog(id);
   let worker;
   try {
-    worker = fork(fileURLToPath(import.meta.url), [id, tool, cwd, log, JSON.stringify(args)], {
+    worker = fork(fileURLToPath(import.meta.url), [id, cwd, log, JSON.stringify(turn)], {
       cwd,
       detached: true,
-      env: { ...process.env, VSTACK_HOME: home },
+      env: { ...process.env, VSTACK_HOME: resolve(vstackHome()) },
       execArgv: [],
       stdio: ['ignore', fd, fd, 'ipc'],
     });
@@ -122,12 +198,16 @@ async function launch(id: string, tool: Tool, cwd: string, args: string[]): Prom
   }
 
   try {
-    const started = await Promise.race([
-      once(worker, 'message').then(([message]) => message === 'started'),
-      once(worker, 'exit').then(() => false),
+    const message = await Promise.race([
+      once(worker, 'message').then(([message]) => message),
+      // `close` comes after the message channel closes, so an error message sent before exit is not lost.
+      once(worker, 'close').then(() => undefined),
     ]);
-    if (!started) throw new Error(`Cannot start ${tool}. See ${log}`);
-    return id;
+    if (message !== 'started') {
+      const reason = typeof message?.error === 'string' ? ` ${message.error}.` : '';
+      throw new Error(`Cannot start codex.${reason} See ${log}`);
+    }
+    return JSON.parse(read(recordPath(id)));
   } finally {
     if (worker.connected) worker.disconnect();
     worker.unref();
@@ -136,18 +216,30 @@ async function launch(id: string, tool: Tool, cwd: string, args: string[]): Prom
 
 export async function stopRun(id: string): Promise<void> {
   if (!runPattern.test(id)) throw new Error('Run not found.');
-  const path = join(vstackHome(), 'runs', `${id}.json`);
-  const request = join(dirname(path), `${id}.stop`);
+  const path = recordPath(id);
   const content = read(path);
   const run: Run | null = content ? JSON.parse(content) : null;
-  if (run?.id !== id || !Number.isSafeInteger(run.pid) || run.pid < 2) throw new Error('Run not found.');
+  if (run?.id !== id) throw new Error('Run not found.');
   if (run.finished) throw new Error('The run has ended.');
 
+  if (run.background_id) {
+    if (!/^[0-9a-f]{8}$/.test(run.background_id)) throw new Error('Run not found.');
+    try {
+      await exec('claude', ['stop', run.background_id]);
+    } catch (error) {
+      throw new Error((error as { stderr?: string }).stderr?.trim() || `Cannot stop Claude session ${run.background_id}.`);
+    }
+    writeAtomic(path, JSON.stringify({ ...run, finished: true }));
+    return;
+  }
+
+  // A Codex run stops itself: the process that runs the turn watches for this request.
+  const request = join(dirname(path), `${id}.stop`);
   writeAtomic(request, content);
   try {
     for (let i = 0; i < 80; i++) {
       const current: Run = JSON.parse(read(path));
-      if (current.id === id && current.pid === run.pid && current.finished) return;
+      if (current.id === id && current.finished) return;
       await delay(100);
     }
     throw new Error('The run did not stop.');
@@ -156,50 +248,120 @@ export async function stopRun(id: string): Promise<void> {
   }
 }
 
-async function supervise(id: string, tool: Tool, worktree: string, log: string, args: string[]): Promise<void> {
+// JSON-RPC over stdio, one message per line, without the "jsonrpc" field.
+function connect(server: ChildProcess) {
+  let next = 1;
+  const pending = new Map<number | string, { done: (result: any) => void; fail: (error: Error) => void }>();
+  const handlers = new Map<string, (params: Record<string, any>) => void>();
+  const send = (message: Message) => { server.stdin!.write(JSON.stringify(message) + '\n'); };
+  server.stdin!.on('error', () => {});
+  createInterface({ input: server.stdout! }).on('line', line => {
+    let message: Message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message.method && message.id !== undefined) {
+      // A run uses approval policy "never", so it answers no request from Codex.
+      send({ id: message.id, error: { code: -32601, message: 'vstack cannot answer this request.' } });
+    } else if (message.method) {
+      handlers.get(message.method)?.(message.params ?? {});
+    } else if (message.id !== undefined) {
+      const call = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) call?.fail(new Error(`Codex: ${message.error.message}`));
+      else call?.done(message.result);
+    }
+  });
+  server.once('exit', () => {
+    for (const call of pending.values()) call.fail(new Error('codex app-server stopped.'));
+    pending.clear();
+  });
+  return {
+    request: (method: string, params: object) => new Promise<any>((done, fail) => {
+      const id = next++;
+      pending.set(id, { done, fail });
+      send({ id, method, params: params as Message['params'] });
+    }),
+    notify: (method: string) => send({ method }),
+    on: (method: string, handler: (params: Record<string, any>) => void) => { handlers.set(method, handler); },
+  };
+}
+
+// Threads made through `codex app-server` show up in the Codex app. Each run exits the app-server
+// after its turn, because separate processes do not coordinate writes to one thread.
+async function runTurn(id: string, cwd: string, log: string, turn: Turn): Promise<void> {
   const path = join(dirname(log), `${id}.json`);
   const request = join(dirname(log), `${id}.stop`);
-  const command = [binary(tool), ...args];
-  const child = spawn(command[0], args, { cwd: worktree, stdio: 'inherit' });
-  const closed = new Promise<void>(done => child.once('close', () => done()));
-  const isLive = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+  const server = spawn(codexBinary(), ['app-server'], { cwd, stdio: ['pipe', 'pipe', 'inherit'] });
+  const exited = new Promise<void>(done => server.once('exit', () => done()));
+  const isLive = () => server.pid !== undefined && server.exitCode === null && server.signalCode === null;
+  const rpc = connect(server);
+  let content: string | undefined;
   let poll: NodeJS.Timeout | undefined;
   let forceStop: NodeJS.Timeout | undefined;
   try {
-    await once(child, 'spawn');
-    const run: Run = { id, pid: child.pid!, tool, worktree, log, command: command.slice(0, -1) };
-    const content = JSON.stringify(run);
+    await once(server, 'spawn');
+    await rpc.request('initialize', { clientInfo: { name: 'vstack', title: 'vstack', version: '0.1.0' } });
+    rpc.notify('initialized');
+    // Codex can edit files in the folder and asks for no approval, like `codex exec`.
+    const policy = { sandbox: 'workspace-write', approvalPolicy: 'never' };
+    const { thread } = turn.threadId
+      ? await rpc.request('thread/resume', { threadId: turn.threadId, ...policy })
+      : await rpc.request('thread/start', { cwd, ...policy });
+    if (turn.name) await rpc.request('thread/name/set', { threadId: thread.id, name: turn.name });
+
+    rpc.on('item/completed', ({ item }) => {
+      if (item?.type === 'agentMessage' && typeof item.text === 'string') console.log(item.text);
+    });
+    rpc.on('error', ({ error }) => console.error(error?.message ?? 'Codex reported an error.'));
+    const completed = new Promise<void>((done, fail) => {
+      rpc.on('turn/completed', params => {
+        if (params.threadId !== thread.id) return;
+        if (params.turn?.status === 'failed') console.error(params.turn.error?.message ?? 'The turn failed.');
+        done();
+      });
+      void exited.then(() => fail(new Error('codex app-server stopped before the turn ended.')));
+    });
+    completed.catch(() => {});
+    const { turn: started } = await rpc.request('turn/start', {
+      threadId: thread.id, input: [{ type: 'text', text: turn.text, text_elements: [] }],
+    });
+
+    const run: Run = { id, tool: 'codex', session_id: thread.id, name: turn.name ?? thread.name ?? null, worktree: cwd, log };
+    content = JSON.stringify(run);
     writeAtomic(path, content);
     poll = setInterval(() => {
-      if (forceStop || !isLive() || child.pid !== run.pid ||
-        child.spawnargs.some((arg, i) => arg !== command[i]) ||
-        read(request) !== content || read(path) !== content) return;
-
-      // The supervisor can signal only its own child.
-      child.kill();
-      forceStop = setTimeout(() => {
-        if (isLive()) child.kill('SIGKILL');
-      }, 5_000);
+      if (forceStop || read(request) !== content || read(path) !== content) return;
+      rpc.request('turn/interrupt', { threadId: thread.id, turnId: started.id }).catch(() => {});
+      forceStop = setTimeout(() => server.kill(), 5_000);
     }, 250);
     process.send?.('started', () => {});
-    await closed;
-    writeAtomic(path, JSON.stringify({ ...run, finished: true }));
-  } catch (error) {
-    if (isLive()) child.kill('SIGKILL');
-    throw error;
+    await completed;
   } finally {
-    clearTimeout(forceStop);
     clearInterval(poll);
+    clearTimeout(forceStop);
     rmSync(request, { force: true });
+    if (isLive()) {
+      server.stdin!.end();
+      const timer = setTimeout(() => server.kill('SIGKILL'), 5_000);
+      await exited;
+      clearTimeout(timer);
+    }
+    if (content) writeAtomic(path, JSON.stringify({ ...JSON.parse(content), finished: true }));
   }
 }
 
 if (import.meta.main && process.send) {
-  const [id, tool, worktree, log, args] = process.argv.slice(2);
+  const [id, cwd, log, turn] = process.argv.slice(2);
   try {
-    await supervise(id, tool as Tool, worktree, log, JSON.parse(args));
+    await runTurn(id, cwd, log, JSON.parse(turn));
   } catch (error) {
-    console.error(error instanceof Error ? error.message : error);
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(message);
+    // Before the turn starts, the caller still waits and can show the reason, for example a thread in use elsewhere.
+    if (process.connected) process.send?.({ error: message });
     process.exitCode = 1;
   }
 }

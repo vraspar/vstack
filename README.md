@@ -22,7 +22,9 @@ Start Tofu:
 vstack tofu
 ```
 
-The first run installs the watcher's npm dependencies. You need Claude Code on `PATH` and a Claude account with Remote Control. For PRs to appear in your inbox, sign in to the GitHub CLI (`gh auth login`).
+Tofu runs in a tmux session named `tofu`. To see it, run `tmux attach -t tofu`. You need tmux and Claude Code on `PATH` and a Claude account with Remote Control. For PRs to appear in your inbox, sign in to the GitHub CLI (`gh auth login`).
+
+To keep Tofu running, run `vstack tofu --always-on`. Tofu then starts at login and restarts at 04:00 every day with a new conversation.
 
 ## How it works
 
@@ -30,13 +32,13 @@ The first run installs the watcher's npm dependencies. You need Claude Code on `
 
 Tofu keeps one inbox of your Claude Code sessions, your Codex sessions, and your GitHub PRs. It groups them into **Needs you** (sessions waiting for permission or input, PRs that need your review, and your PRs that are ready to merge), **In progress**, and **New**.
 
-On request, Tofu starts a new Claude Code or Codex session on a fresh branch in its own worktree, sends a message to an existing session, or stops a run it started. It never merges, labels, or posts on GitHub; merging stays with you.
+On request, Tofu starts a new Claude Code or Codex session on a fresh branch in its own worktree, sends a message to an existing session, or stops a run it started. Each session it starts shows up by name in the Claude app or the Codex app. It never merges, labels, or posts on GitHub; merging stays with you.
 
-A watcher checks the inbox every 60 seconds without using a model and pings Tofu when something new needs you, so Tofu costs nothing while it waits.
+The watcher checks the inbox every 60 seconds without using a model and texts you on iMessage when something new needs you. In an iMessage chat with yourself, each alert also starts one Tofu turn.
 
 ### Your existing subscriptions, no API keys
 
-Tofu runs sessions with `claude -p` and `codex exec`, which use your own Claude Code and Codex sign-ins. A Claude or ChatGPT subscription works with no API key. On an always-on machine like a Mac mini, run `claude setup-token` to give Claude Code a long-lived sign-in.
+Tofu starts Claude Code sessions with `claude --bg` and Codex threads through `codex app-server`, which use your own Claude Code and Codex sign-ins. A Claude or ChatGPT subscription works with no API key. On an always-on machine like a Mac mini, sign in to Claude Code with `/login` (claude.ai subscription). In `/config`, turn on Remote Control for all sessions, so the sessions that Tofu starts show in the Claude app.
 
 ### Talk to Tofu from the Claude app, iMessage, or Discord
 
@@ -49,13 +51,14 @@ Install the plugins in Claude Code:
 /plugin install discord@claude-plugins-official
 ```
 
-Then start Tofu with those channels enabled:
+Set `TOFU_CHANNELS` and `TOFU_IMESSAGE_TO` in your shell profile before you start Tofu. `TOFU_IMESSAGE_TO` is your iMessage address for watcher alerts.
 
 ```bash
-TOFU_CHANNELS="plugin:imessage@claude-plugins-official plugin:discord@claude-plugins-official" vstack tofu
+export TOFU_CHANNELS="plugin:imessage@claude-plugins-official plugin:discord@claude-plugins-official"
+export TOFU_IMESSAGE_TO="you@example.com"
 ```
 
-See [tofu/README.md](tofu/README.md) for channel setup details.
+Then run `vstack tofu` or `vstack tofu --always-on`. Restart Tofu to apply changed settings. See [tofu/README.md](tofu/README.md) for channel setup details and how to restart.
 
 ### Cross-model review, learning, and shared rules
 
@@ -67,22 +70,23 @@ Alongside Tofu, vstack adds three pieces that both Claude Code and Codex share:
 
 ## Commands
 
-- `vstack tofu` - start Tofu (installs watcher npm dependencies on first run).
+- `vstack tofu` - start Tofu in a tmux session named `tofu`. Add `--always-on` to start it at login and restart it at 04:00 every day.
 - `vstack setup` - add the working-style rules and Tofu status hooks.
 - `vstack inbox` - show the grouped inbox (`--all` or `--json`). PR data needs `gh auth login`.
 - `vstack list` - list sessions (`--all` or `--json`).
 - `vstack status SESSION_ID` - show status for one session (`--all` or `--json`).
-- `vstack start claude|codex /path/to/repo "task"` - start a new session on a fresh branch in its own worktree.
+- `vstack start claude|codex /path/to/repo "task"` - start a new session on a fresh branch in its own worktree. Add `--name "name"` to name the session.
 - `vstack send SESSION_ID "message"` - send a message to an existing session.
 - `vstack stop RUN_ID` - stop a run Tofu started.
 - `vstack update` - fast-forward the vstack checkout.
-- `vstack uninstall` - remove vstack's links, `PATH` lines, rule blocks, and hook entries. Keeps your other settings, backups, and Tofu data, and deletes `~/.local/share/vstack` only when it has no local changes.
+- `vstack uninstall` - remove vstack's links, `PATH` lines, rule blocks, hook entries, and the Tofu LaunchAgent, and end the `tofu` and `tofu-watcher` tmux sessions. Keeps your other settings, backups, and Tofu data, and deletes `~/.local/share/vstack` only when it has no local changes.
 
 ## Current limits
 
-- **No auto-restart yet**: Tofu runs as an interactive Claude Code session started with `vstack tofu`. Nothing restarts it after a reboot or crash yet.
+- **Restarts once a day**: `vstack tofu --always-on` starts Tofu at login and restarts it at 04:00. If Tofu stops between those times, run `vstack tofu`.
 - **One machine for now**: Tofu sees sessions on the machine where it runs, plus GitHub PRs. Sessions on another machine (your laptop) do not show up yet.
 - **Channel requirements**: iMessage needs Full Disk Access for the terminal and passes only text and images. Discord needs your own bot.
+- **Alerts in a chat with yourself**: If you text Tofu from your own Apple ID, each watcher alert also reaches Tofu as a message from you. Tofu keeps it as context and does not reply.
 
 ## Docs
 

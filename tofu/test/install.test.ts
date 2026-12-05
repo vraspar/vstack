@@ -31,9 +31,13 @@ function fixture(t: TestContext) {
   const source = join(root, 'source');
   const checkout = join(home, '.local/share/vstack');
   const command = join(home, commandLink);
+  // Uninstall stops the Tofu tmux sessions. A fake tmux keeps it away from a real Tofu.
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'tmux'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   const env: NodeJS.ProcessEnv = {
     ...process.env, HOME: home, SHELL: '/bin/bash', VSTACK_REPO_URL: source,
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', PATH: `${bin}:${process.env.PATH}`,
   };
   delete env.VSTACK_HOME;
   const run = (program: string, args: string[], input?: string, cwd = home) => {
@@ -58,7 +62,7 @@ function fixture(t: TestContext) {
   mkdirSync(home);
   mkdirSync(source);
   const files = git(repo, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
-    'install.sh', '.claude-plugin', 'instructions', 'skills', 'tofu/cli', 'tofu/hooks', 'tofu/start-tofu.sh');
+    'install.sh', '.claude-plugin', 'instructions', 'skills', 'tofu/cli', 'tofu/hooks');
   for (const path of files.split('\0').filter(Boolean)) {
     const target = join(source, path);
     mkdirSync(dirname(target), { recursive: true });

@@ -7,6 +7,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { vstackHome } from '../hooks/status.ts';
 
 const repo = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
 const home = homedir();
@@ -25,6 +26,10 @@ const hookFiles = [
   { tool: 'claude', path: join(home, '.claude/settings.json'), events: ['UserPromptSubmit', 'Stop', 'Notification'] },
   { tool: 'codex', path: join(home, '.codex/hooks.json'), events: ['UserPromptSubmit', 'Stop', 'PermissionRequest', 'Interrupt'] },
 ];
+const tofuLabel = 'com.github.vraspar.vstack.tofu';
+const tofuAgent = join(home, 'Library/LaunchAgents', `${tofuLabel}.plist`);
+const tofuSettings = ['PATH', 'VSTACK_HOME', 'VSTACK_CODEX', 'TOFU_CHANNELS', 'TOFU_IMESSAGE_TO'];
+const tofuSessions = ['tofu', 'tofu-watcher'];
 const shell = basename(process.env.SHELL ?? 'sh');
 const configDir = (path: string | undefined, fallback: string) => path && isAbsolute(path) ? path : fallback;
 const bashLogin = ['.bash_profile', '.bash_login', '.profile'].map(path => join(home, path));
@@ -202,7 +207,83 @@ function canRemoveCheckout(): boolean {
   }
 }
 
+function tmux(...args: string[]) {
+  const result = spawnSync('tmux', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+    throw new Error('Tofu needs tmux. Install it with: brew install tmux');
+  }
+  if (result.error) throw result.error;
+  return result;
+}
+
+// Tofu runs in a tmux session named tofu, so it needs no open terminal and no prompt at launch.
+// The watcher has its own session, so session tofu ends when Claude Code ends.
+function startTofu(): void {
+  const env = tofuSettings.flatMap(name => process.env[name] ? ['-e', `${name}=${process.env[name]}`] : []);
+  const allowed = ['inbox', 'list', 'status', 'start', 'send', 'stop'].map(command => `Bash(node tofu/cli/vstack.ts ${command} *)`);
+  const channels = process.env.TOFU_CHANNELS?.split(/\s+/).filter(Boolean) ?? [];
+  const sessions = [['tofu', 'claude', '--model', 'sonnet', '--remote-control', 'tofu',
+    '--append-system-prompt-file', join(repo, 'skills/tofu/SKILL.md'), '--allowedTools', ...allowed,
+    ...(channels.length ? ['--channels', ...channels] : [])]];
+  // The watcher texts the user without a model. It runs only when an iMessage address is set.
+  if (process.env.TOFU_IMESSAGE_TO) sessions.push(['tofu-watcher', nodePath(), join(repo, 'tofu/cli/watcher.ts')]);
+  let running = false;
+  for (const [name, ...command] of sessions) {
+    if (tmux('has-session', '-t', `=${name}`).status === 0) {
+      running ||= name === 'tofu';
+      continue;
+    }
+    const result = tmux('new-session', '-d', '-s', name, '-c', repo, ...env, ...command);
+    if (result.status !== 0) throw new Error(`Cannot start Tofu. ${result.stderr.trim()}`);
+  }
+  console.log(`Tofu ${running ? 'is running' : 'started'}. To open it, run: tmux attach -t tofu`);
+}
+
+const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+// The LaunchAgent starts Tofu at login and restarts it at 04:00, so each day starts a new conversation.
+// It keeps the PATH and Tofu settings of the shell that turned it on.
+function alwaysOn(): void {
+  tmux('-V');
+  const log = join(resolve(vstackHome()), 'tofu.log');
+  const kill = 'tmux kill-session -t =tofu 2>/dev/null; tmux kill-session -t =tofu-watcher 2>/dev/null';
+  const restart = ['/bin/sh', '-c', `${kill}; exec "$0" "$1" tofu`,
+    nodePath(), join(repo, 'tofu/cli/vstack.ts')];
+  const env = tofuSettings.filter(name => process.env[name])
+    .map(name => `<key>${name}</key><string>${xml(process.env[name]!)}</string>`);
+  const plist = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    `<key>Label</key><string>${tofuLabel}</string>`,
+    `<key>ProgramArguments</key><array>${restart.map(arg => `<string>${xml(arg)}</string>`).join('')}</array>`,
+    `<key>EnvironmentVariables</key><dict>${env.join('')}</dict>`,
+    '<key>RunAtLoad</key><true/>',
+    '<key>StartCalendarInterval</key><dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>0</integer></dict>',
+    '<key>AbandonProcessGroup</key><true/>',
+    `<key>StandardOutPath</key><string>${xml(log)}</string>`,
+    `<key>StandardErrorPath</key><string>${xml(log)}</string>`,
+    '</dict></plist>',
+    '',
+  ].join('\n');
+  mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(tofuAgent), { recursive: true });
+  writeFileSync(tofuAgent, plist, { mode: 0o644 });
+  const domain = `gui/${process.getuid!()}`;
+  spawnSync('launchctl', ['bootout', `${domain}/${tofuLabel}`], { stdio: 'ignore' });
+  const result = spawnSync('launchctl', ['bootstrap', domain, tofuAgent], { encoding: 'utf8' });
+  if (result.error || result.status !== 0) {
+    throw new Error(`Cannot load ${tofuAgent}. ${result.stderr?.trim() || result.error?.message || ''}`.trim());
+  }
+  console.log('Tofu restarts now. It also starts at login and restarts at 04:00 every day.');
+}
+
 function uninstall(): void {
+  if (present(tofuAgent)) {
+    spawnSync('launchctl', ['bootout', `gui/${process.getuid!()}/${tofuLabel}`], { stdio: 'ignore' });
+    rmSync(tofuAgent, { force: true });
+  }
+  for (const name of tofuSessions) spawnSync('tmux', ['kill-session', '-t', `=${name}`], { stdio: 'ignore' });
   for (const { path } of hookFiles) editHooks(path, removeHooks);
   for (const path of [claudeRules, codexRules]) {
     if (linkTarget(path) !== rules) editBlock(path, 'working style');
@@ -229,15 +310,16 @@ function setup(choices: string[]): void {
 export function runInstallCommand(args: string[]): number | undefined {
   const [command, ...rest] = args;
   if (!['setup', 'update', 'uninstall', 'tofu'].includes(command)) return undefined;
-  if (rest.length) {
-    console.error(`Usage: vstack ${command}`);
+  const always = command === 'tofu' && rest.length === 1 && rest[0] === '--always-on';
+  if (rest.length && !always) {
+    console.error(`Usage: vstack ${command}${command === 'tofu' ? ' [--always-on]' : ''}`);
     return 1;
   }
   try {
     if (command === 'tofu') {
-      const child = spawnSync(join(repo, 'tofu/start-tofu.sh'), [], { stdio: 'inherit' });
-      if (child.error) throw child.error;
-      return child.status ?? 1;
+      if (always) alwaysOn();
+      else startTofu();
+      return 0;
     }
     if (command === 'update') {
       const result = spawnSync('git', ['-C', repo, 'pull', '--ff-only'], { stdio: 'inherit' });
