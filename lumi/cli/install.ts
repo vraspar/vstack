@@ -257,6 +257,8 @@ function startLumi(): void {
   const prompt = `${skill}\n\n${address ? `The user's iMessage address: ${address}` : "The user's iMessage address is not set."}\n`;
   const allowed = [
     ...['inbox', 'list', 'status', 'start', 'send', 'stop'].map(command => `Bash(node lumi/cli/vstack.ts ${command} *)`),
+    // Sessions on the user's other machines: list them and pass the user's words to them.
+    'ListAgents', 'SendMessage',
     ...(address ? ['mcp__plugin_imessage_imessage__reply'] : []),
   ];
   const sessions = [

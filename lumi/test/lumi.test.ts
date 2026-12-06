@@ -51,7 +51,10 @@ if (args[0] === 'new-session') writeFileSync(session(target), '');`);
   return { root, home, sessions, run, called, tmux, isRunning };
 }
 
-const commands = ['inbox', 'list', 'status', 'start', 'send', 'stop'].map(command => `Bash(node lumi/cli/vstack.ts ${command} *)`);
+const commands = [
+  ...['inbox', 'list', 'status', 'start', 'send', 'stop'].map(command => `Bash(node lumi/cli/vstack.ts ${command} *)`),
+  'ListAgents', 'SendMessage',
+];
 
 test('vstack lumi starts Sonnet with Remote Control in session lumi, and the watcher with it', (t) => {
   const { sessions, run, tmux } = fixture(t);
