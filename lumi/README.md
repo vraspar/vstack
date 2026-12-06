@@ -100,6 +100,8 @@ vstack lumi --always-on
 
 This adds the LaunchAgent `~/Library/LaunchAgents/com.github.vraspar.vstack.lumi.plist`. It restarts Lumi now, starts it at each login, and restarts it at 04:00 every day, so each day starts a new conversation. Sessions that Lumi started keep running. The LaunchAgent keeps the `PATH`, `LUMI_CHANNELS`, and `LUMI_IMESSAGE_TO` values of the shell where you ran the command. Run the command again after you change them. Its output goes to `~/.vstack/lumi.log`. `vstack uninstall` removes the LaunchAgent and ends the `lumi` and `lumi-watcher` tmux sessions.
 
+A Claude Code sign-in ends on a set date (`claude auth status` shows it as `loginExpiresAt`), and a signed-out Lumi cannot tell you. So once an hour the watcher reads `claude auth status`. From two days before the end, and when Lumi is signed out, it sends one warning without a model: as a text to `LUMI_IMESSAGE_TO`, or, without an address, as a line in Lumi's session. After the restart at 04:00 a warning that still holds comes again. To renew, run `claude auth login` on the Mac that runs Lumi. On the first warning text, macOS may ask for permission to control Messages; allow it on the Mac that runs Lumi.
+
 Use the same setup on the Mac mini when you move Lumi. The watcher reads status on the machine that runs it. Laptop status sync is still open.
 
 ## Run the tests

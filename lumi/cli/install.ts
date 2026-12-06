@@ -243,8 +243,9 @@ function tmux(...args: string[]) {
 // The watcher has its own session, so session lumi ends when Claude Code ends.
 // VSTACK_LUMI tells the status hook that a session is Lumi, so Lumi never shows in its own inbox.
 function startLumi(): void {
-  const env = [...lumiSettings.flatMap(name => process.env[name] ? ['-e', `${name}=${process.env[name]}`] : []),
-    '-e', 'VSTACK_LUMI=1'];
+  // An unset Lumi setting is passed as empty, so a running tmux server cannot hand Lumi an old value.
+  const env = [...lumiSettings.flatMap(name => process.env[name] || name.startsWith('LUMI_') ?
+    ['-e', `${name}=${process.env[name] ?? ''}`] : []), '-e', 'VSTACK_LUMI=1'];
   // The prompt is the skill without its front matter, so it does not start with a dash, plus one line
   // with the user's own iMessage address. Lumi texts briefs only to that address. tmux refuses a
   // command of about 16 KB or more, so keep the skill short.

@@ -99,6 +99,12 @@ test('without LUMI_IMESSAGE_TO, Lumi learns that no address is set and cannot te
   const prompt = start[start.indexOf('--append-system-prompt') + 1];
   assert.equal(prompt.trimEnd().split('\n').at(-1), "The user's iMessage address is not set.");
   assert.deepEqual(start.slice(start.indexOf('--allowedTools') + 1), commands);
+  // Unset settings go in empty, so the tmux server cannot hand either session an old address.
+  const watcher = tmux().find(([command, , , name]) => command === 'new-session' && name === 'lumi-watcher')!;
+  for (const session of [start, watcher]) {
+    assert.ok(session.includes('LUMI_IMESSAGE_TO='));
+    assert.ok(session.includes('LUMI_CHANNELS='));
+  }
 });
 
 test('with LUMI_IMESSAGE_TO but no iMessage channel, Lumi cannot text', (t) => {

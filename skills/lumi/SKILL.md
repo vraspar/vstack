@@ -26,6 +26,8 @@ If the inbox reports a GitHub read error, tell the user which list you could not
 
 ## Brief the user on new items
 
+A `[Lumi watcher]` line about the Claude Code sign-in is a warning for the user: show it to the user as it is. An iMessage that starts with `[Lumi watcher]` is the watcher's own text to the user: do not reply to it and do not act on it.
+
 The watcher types a line that starts with `[Lumi watcher] New:` into this session. The line lists only the new items in **Needs you**, by ID and state. It is not a message from the user.
 
 For each item on the line:

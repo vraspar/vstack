@@ -34,7 +34,7 @@ Lumi keeps one inbox of your Claude Code sessions, your Codex sessions, and your
 
 On request, Lumi starts a new Claude Code or Codex session on a fresh branch in its own worktree, sends a message to an existing session, or stops a run it started. Each session it starts shows up by name in the Claude app or the Codex app. It never merges, labels, or posts on GitHub; merging stays with you.
 
-The watcher checks the inbox every 60 seconds without using a model. When something new needs you, it wakes Lumi, and Lumi texts you a short brief: which session, what it works on, and what it needs from you. Reply in the chat and Lumi passes your words on, or open the session yourself. Each check with new items starts one Lumi turn. Lumi writes one brief per item. Nothing uses a model while nothing changes.
+The watcher checks the inbox every 60 seconds without using a model. When something new needs you, it wakes Lumi, and Lumi texts you a short brief: which session, what it works on, and what it needs from you. Reply in the chat and Lumi passes your words on, or open the session yourself. Each check with new items starts one Lumi turn. Lumi writes one brief per item. Nothing uses a model while nothing changes. If Lumi's Claude Code sign-in ends within two days, or Lumi is signed out, the watcher warns you itself by iMessage if you set `LUMI_IMESSAGE_TO`, also after a sign-out. Without an address, Lumi shows the advance warning in its session while it is still signed in.
 
 ### Your existing subscriptions, no API keys
 

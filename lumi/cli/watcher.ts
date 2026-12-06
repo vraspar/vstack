@@ -60,13 +60,75 @@ export function wakeLumi(line: string): void {
   }
 }
 
+type SignIn = { loggedIn?: boolean; loginExpiresAt?: string | null };
+const twoDays = 2 * 24 * 60 * 60 * 1000;
+
+// Claude Code's sign-in ends on a set date, and a signed-out Lumi cannot tell anyone. So from two days
+// before that date, and when Lumi is signed out, the watcher sends the warning itself. It sends each
+// warning once, and again after the sign-in was fine in between. A failed send is tried again at the
+// next check. The restart at 04:00 starts a new watcher, so a warning that still holds comes again the
+// next day.
+export function watchSignIn(notify: (text: string) => void) {
+  let sent: string | undefined;
+  return ({ loggedIn, loginExpiresAt }: SignIn, now = Date.now()): void => {
+    const ends = Date.parse(loginExpiresAt ?? '');
+    const date = new Date(ends).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+    const notice = loggedIn === false ?
+      `${alertMark} Lumi is signed out of Claude Code. On the Mac that runs Lumi, run: claude auth login` :
+      ends <= now ?
+        `${alertMark} Lumi's Claude Code sign-in was due to end ${date}. On the Mac that runs Lumi, run: claude auth login` :
+        ends - now <= twoDays ?
+          `${alertMark} Lumi's Claude Code sign-in ends ${date}. Before then, on the Mac that runs Lumi, run: claude auth login` :
+          undefined;
+    if (!notice) sent = undefined;
+    if (!notice || notice === sent) return;
+    notify(notice);
+    sent = notice;
+  };
+}
+
+function readSignIn(): SignIn {
+  // `claude auth status` prints JSON, also when the user is signed out.
+  // A stalled call must not hold up the inbox checks.
+  const result = spawnSync('claude', ['auth', 'status', '--json'], { encoding: 'utf8', timeout: 30_000 });
+  if (result.error) throw result.error;
+  return JSON.parse(result.stdout);
+}
+
+// The text and the handle reach AppleScript as arguments, so no part of them runs as script.
+const sendScript = `on run argv
+  tell application "Messages"
+    set targetService to 1st account whose service type = iMessage
+    set targetBuddy to participant (item 2 of argv) of targetService
+    send (item 1 of argv) to targetBuddy
+  end tell
+end run`;
+
+export function sendIMessage(to: string, text: string): void {
+  const result = spawnSync('osascript', ['-', text, to], { input: sendScript, encoding: 'utf8', timeout: 30_000 });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(result.stderr.trim() || 'osascript could not send the text.');
+}
+
 if (import.meta.main) {
   const check = watchNeedsYou(wakeLumi);
+  // Without an address, the warning goes to Lumi, which shows it in its session while it is signed in.
+  const to = process.env.LUMI_IMESSAGE_TO?.trim();
+  const checkSignIn = watchSignIn(text => to ? sendIMessage(to, text) : wakeLumi(text));
+  let lastSignInCheck = 0;
   for (;;) {
     try {
       check(await loadInbox());
     } catch (error) {
       console.error(`The Lumi watcher failed: ${error instanceof Error ? error.message : error}`);
+    }
+    if (Date.now() - lastSignInCheck >= 60 * 60 * 1000) {
+      lastSignInCheck = Date.now();
+      try {
+        checkSignIn(readSignIn());
+      } catch (error) {
+        console.error(`The sign-in check failed: ${error instanceof Error ? error.message : error}`);
+      }
     }
     await delay(60_000);
   }
