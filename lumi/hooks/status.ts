@@ -24,6 +24,8 @@ export type SessionStatus = {
   updated_at: string;
   last_line: string;
   transcript_path?: string | null;
+  // A Codex turn that the user stopped. Its last line is the reply of an earlier turn.
+  interrupted?: boolean;
 };
 
 const GIT_TIMEOUT_MS = 1000;
@@ -107,13 +109,14 @@ function repository(cwd: string, deadline: number): string | null {
   return repositoryName(entry.slice(entry.indexOf("\n") + 1));
 }
 
-// Keep the end of the last line. A question can be there.
+// Keep the end of the last two lines, with the line break between them. A question can be there,
+// also before a closing line, and a request like "Reply A or B." can follow a heading.
 function oneLine(value: unknown): string {
   if (typeof value !== "string") return "";
   const lines = value.split(/[\r\n\u2028\u2029]+/u)
     .map((line) => line.replace(/[\s\u0000-\u001f\u007f-\u009f]+/gu, " ").trim())
     .filter(Boolean);
-  return Array.from(lines.at(-1) ?? "").slice(-200).join("");
+  return Array.from(lines.slice(-2).join("\n")).slice(-200).join("");
 }
 
 function previousStatus(path: string): JsonObject | undefined {
@@ -163,6 +166,7 @@ function runHook(tool: Tool): void {
       updated_at,
       last_line,
       transcript_path: typeof transcript === "string" ? transcript : null,
+      interrupted: event.hook_event_name === "Interrupt",
     });
   } catch {
     // Let the session continue if the hook cannot update its status.

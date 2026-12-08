@@ -110,6 +110,42 @@ test('without LUMI_IMESSAGE_TO, Lumi learns that no address is set and cannot te
   }
 });
 
+test('an address that setup saved turns on iMessage texts without shell settings, and shell settings win', (t) => {
+  const { root, sessions, run, tmux } = fixture(t);
+  const setup = (...args: string[]) => spawnSync(process.execPath, [join(repo, 'lumi/cli/install.ts'), 'setup', ...args],
+    { env: { ...process.env, HOME: join(root, 'home'), VSTACK_HOME: join(root, 'vstack') }, encoding: 'utf8' });
+  const lumi = (settings?: Record<string, string>) => {
+    for (const name of ['lumi', 'lumi-watcher']) rmSync(join(sessions, name), { force: true });
+    const before = tmux().length;
+    assert.equal(run(['lumi'], settings).status, 0);
+    const started = tmux().slice(before).filter(([command]) => command === 'new-session');
+    const start = started.find(([, , , name]) => name === 'lumi')!;
+    return { start, watcher: started.find(([, , , name]) => name === 'lumi-watcher')!,
+      address: start[start.indexOf('--append-system-prompt') + 1].trimEnd().split('\n').at(-1) };
+  };
+  // A script or an agent gets no question.
+  assert.match(run(['setup']).stdout, /run vstack setup in a terminal/);
+  assert.match(setup('--imessage', 'owner@example.com').stdout, /text its briefs to owner@example\.com/);
+
+  const saved = lumi();
+  assert.equal(saved.address, "The user's iMessage address: owner@example.com");
+  assert.deepEqual(saved.start.slice(saved.start.indexOf('--allowedTools') + 1),
+    [...commands, 'mcp__plugin_imessage_imessage__reply', '--channels', 'plugin:imessage@claude-plugins-official']);
+  assert.ok(saved.watcher.includes('LUMI_IMESSAGE_TO=owner@example.com'));
+
+  const shell = lumi({ LUMI_IMESSAGE_TO: 'other@example.com' });
+  assert.equal(shell.address, "The user's iMessage address: other@example.com");
+  assert.ok(shell.watcher.includes('LUMI_IMESSAGE_TO=other@example.com'));
+
+  // Discord alone turns the saved address off, also for the watcher's texts.
+  const discord = lumi({ LUMI_CHANNELS: 'plugin:discord@claude-plugins-official' });
+  assert.equal(discord.address, "The user's iMessage address is not set.");
+  assert.ok(discord.watcher.includes('LUMI_IMESSAGE_TO='));
+
+  setup('--imessage', 'off');
+  assert.equal(lumi().address, "The user's iMessage address is not set.");
+});
+
 test('with LUMI_IMESSAGE_TO but no iMessage channel, Lumi cannot text', (t) => {
   const { run, tmux } = fixture(t);
   const discord = 'plugin:discord@claude-plugins-official';

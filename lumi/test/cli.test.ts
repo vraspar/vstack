@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
-import { runCli } from '../cli/vstack.ts';
+import { asksUser, runCli } from '../cli/vstack.ts';
 import type { InspectedPullRequest, PullRequestInspection } from '../cli/github.ts';
 import type { SessionStatus } from '../hooks/status.ts';
 
@@ -223,4 +223,43 @@ test('status --last says in one line when the transcript is missing, and needs a
   for (const count of [[], ['0'], ['two']]) {
     assert.equal((await runCli(['status', 'claude-permissi', '--last', ...count], { now })).code, 1);
   }
+});
+
+test('a turn that asks the user counts as a question, and a plain report does not', () => {
+  for (const line of ['Do you want a PR?', 'Should I merge? I would.', 'Reply A or B.', '**Choose:** keep or drop.']) {
+    assert.equal(asksUser(line), true, line);
+  }
+  for (const line of ['The patch is ready.', 'Done. Let me know if you need anything else.', 'Is it fixed? Yes. I pushed it. CI passed.',
+    'The log is at https://example.com/log?run=2']) {
+    assert.equal(asksUser(line), false, line);
+  }
+  for (const line of ['The patch is at https://example.com/patch. Reply A or B.', 'See [the patch](https://example.com/p). Reply A or B.',
+    '**Decision needed**\nReply A or B.']) {
+    assert.equal(asksUser(line), true, line);
+  }
+});
+
+test('a stopped Codex turn that kept an earlier question is not a question', async (t) => {
+  const previous = process.env.VSTACK_HOME;
+  const other = mkdtempSync(fileURLToPath(new URL('./.vstack-cli-', import.meta.url)));
+  t.after(() => {
+    process.env.VSTACK_HOME = previous;
+    rmSync(other, { recursive: true, force: true });
+  });
+  process.env.VSTACK_HOME = other;
+  mkdirSync(join(other, 'status'));
+  for (const interrupted of [true, false]) {
+    const session_id = interrupted ? 'stopped' : 'asking';
+    writeFileSync(join(other, 'status', `codex-${session_id}.json`), JSON.stringify({
+      tool: 'codex', session_id, cwd: '/sample/demo', repo: 'sample/demo', branch: 'main', state: 'idle',
+      last_line: 'Do you want a PR?', updated_at: '2026-12-04T11:00:00.000Z', interrupted,
+    }));
+  }
+  const empty = { async listOwnOpenPullRequests() { return []; }, async listReviewRequests() { return []; } };
+  const inbox = JSON.parse((await runCli(['inbox', '--json'], { now, github: empty })).output);
+  assert.deepEqual(inbox['Needs you'].map((item: { session_id: string }) => item.session_id), ['asking']);
+  assert.deepEqual(inbox['New'].map((item: { session_id: string }) => item.session_id), ['stopped']);
+  // The receipt reads status, which says the user stopped the turn.
+  assert.match((await runCli(['status', 'codex-stopped'], { now })).output, /The user stopped the last turn/);
+  assert.doesNotMatch((await runCli(['status', 'codex-asking'], { now })).output, /stopped/);
 });

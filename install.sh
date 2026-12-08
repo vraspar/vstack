@@ -46,8 +46,10 @@ if ( : </dev/tty ) 2>/dev/null; then
   if IFS= read -r answer </dev/tty && [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
     choices+=(hooks)
   fi
-  if (( ${#choices[@]} )); then
-    node "$repo/lumi/cli/install.ts" setup "${choices[@]}"
+  printf 'Lumi can text you its briefs by iMessage. Type your own iMessage address (phone or email), or press Enter to skip: ' >&2
+  IFS= read -r address </dev/tty || address=
+  if (( ${#choices[@]} )) || [[ -n $address ]]; then
+    node "$repo/lumi/cli/install.ts" setup ${choices[@]+"${choices[@]}"} ${address:+--imessage "$address"}
   fi
 else
   echo 'To add the working-style rules and Lumi status hooks later, run: vstack setup'

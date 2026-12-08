@@ -1,43 +1,81 @@
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { vstackHome } from '../hooks/status.ts';
+import { startedSessions, writeAtomic } from './runs.ts';
 import { loadInbox, oneLine, type Inbox } from './vstack.ts';
 
 // Each wake line starts with this mark. The Lumi skill reads it as a list of new items to brief.
 export const alertMark = '[Lumi watcher]';
 
 type Items = Map<string, string>;
+type Saved = { sessions: [string, string][]; pulls: [string, string][] | null; done: [string, string][] };
 
-// Wakes Lumi with one line when a new item enters Needs you. An item is new when it was not in the
-// state that the watcher last delivered. The first check is silent, and so is a check where items
-// only leave. A GitHub read error keeps the last complete PR view. A failed wake keeps the old state,
-// so the next check sends the new items again. The line has IDs and states only, because a PR title
-// or a session reply can hold instructions. Each session ID is the full ID that `status` accepts.
-export function watchNeedsYou(wake: (line: string) => void) {
-  let lastSessions: Items | undefined;
-  let lastPulls: Items | undefined;
+// The state that the watcher last delivered, kept in a file so a restart does not hide an item that
+// arrived while the watcher was down. Without the file, the first check only records the state.
+function loadState(path: string): Saved | undefined {
+  try {
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    return Array.isArray(saved.sessions) && Array.isArray(saved.done) ? saved : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Wakes Lumi with one line when a new item enters Needs you, or when a session that vstack started
+// ends a turn. An item is new when it was not in the state that the watcher last delivered. A check
+// where items only leave sends nothing. A GitHub read error keeps the last complete PR view. A failed
+// wake keeps the old state, so the next check sends the new items again. The line has IDs and states
+// only, because a PR title or a session reply can hold instructions. Each session ID is the full ID
+// that `status` accepts.
+export function watchNeedsYou(wake: (line: string) => void, { statePath, started = () => new Set<string>() }: {
+  statePath?: string; started?: () => Set<string>;
+} = {}) {
+  const saved = statePath ? loadState(statePath) : undefined;
+  let lastSessions: Items | undefined = saved && new Map(saved.sessions);
+  let lastPulls: Items | undefined = saved?.pulls ? new Map(saved.pulls) : undefined;
+  let lastDone: Items | undefined = saved && new Map(saved.done);
 
   return (inbox: Inbox): void => {
     const sessions: Items = new Map();
     const pulls: Items = new Map();
+    const done: Items = new Map();
     for (const item of inbox['Needs you']) {
       if (item.kind === 'session') {
-        const { tool, session_id, state, last_line, repo } = item;
+        const { tool, session_id, state, last_line, repo, updated_at } = item;
         const reason = state === 'needs_input' ? 'needs input' : 'asked a question';
-        sessions.set(JSON.stringify([tool, session_id, state, last_line]),
+        // A question is new in each turn, so the same question after a restart still counts.
+        sessions.set(JSON.stringify([tool, session_id, state, last_line, state === 'idle' ? updated_at : '']),
           `${tool}-${session_id} ${reason}${repo ? ` in ${repo}` : ''}`);
       } else {
         const reason = item.review_requested ? 'needs your review' : 'is ready to merge';
         pulls.set(JSON.stringify([item.url, reason]), `${item.repo}#${item.number} ${reason}`);
       }
     }
+    // Each turn end writes a new update time, so each reply of a started session counts once.
+    const ids = started();
+    for (const item of inbox['New']) {
+      if (item.kind !== 'session' || item.state !== 'idle' || !ids.has(`${item.tool}-${item.session_id}`)) continue;
+      done.set(JSON.stringify([item.tool, item.session_id, item.updated_at]),
+        `${item.tool}-${item.session_id} ended a turn${item.repo ? ` in ${item.repo}` : ''}`);
+    }
 
     const nextPulls = inbox.github_errors.length ? lastPulls : pulls;
     const added = (last: Items | undefined, next: Items | undefined) =>
       last && next ? [...next].filter(([key]) => !last.has(key)).map(([, line]) => line) : [];
-    const lines = [...added(lastSessions, sessions), ...added(lastPulls, nextPulls)];
-    if (lines.length) wake(oneLine(`${alertMark} New: ${lines.join('; ')}`));
+    const fresh = [...added(lastSessions, sessions), ...added(lastPulls, nextPulls)];
+    const finished = added(lastDone, done);
+    const parts = [fresh.length ? `New: ${fresh.join('; ')}` : '', finished.length ? `Done: ${finished.join('; ')}` : ''];
+    if (fresh.length || finished.length) wake(oneLine(`${alertMark} ${parts.filter(Boolean).join(' | ')}`));
     lastSessions = sessions;
     lastPulls = nextPulls;
+    lastDone = done;
+    if (statePath) {
+      const state: Saved = { sessions: [...sessions], pulls: nextPulls ? [...nextPulls] : null, done: [...done] };
+      mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 });
+      writeAtomic(statePath, JSON.stringify(state));
+    }
   };
 }
 
@@ -111,7 +149,9 @@ export function sendIMessage(to: string, text: string): void {
 }
 
 if (import.meta.main) {
-  const check = watchNeedsYou(wakeLumi);
+  const check = watchNeedsYou(wakeLumi, {
+    statePath: join(resolve(vstackHome()), 'watcher.json'), started: startedSessions,
+  });
   // Without an address, the warning goes to Lumi, which shows it in its session while it is signed in.
   const to = process.env.LUMI_IMESSAGE_TO?.trim();
   const checkSignIn = watchSignIn(text => to ? sendIMessage(to, text) : wakeLumi(text));

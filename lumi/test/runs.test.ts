@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { startRun, stopRun } from '../cli/runs.ts';
+import { startedSessions, startRun, stopRun } from '../cli/runs.ts';
 import { runCli } from '../cli/vstack.ts';
 
 // `claude --bg` leaves a background process that keeps the output open until `claude stop`.
@@ -19,8 +19,12 @@ const lumi = process.env.VSTACK_LUMI ? { lumi: process.env.VSTACK_LUMI } : {};
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: process.cwd(), args, ...lumi }) + '\\n');
 const agents = existsSync(${JSON.stringify(agents)}) ? JSON.parse(readFileSync(${JSON.stringify(agents)}, 'utf8')) : [];
 const save = () => writeFileSync(${JSON.stringify(agents)}, JSON.stringify(agents));
-if (args[0] === 'agents') {
-  console.log(JSON.stringify(agents));
+if (args[0] === 'agents' && process.env.FAKE_AGENTS_FAIL) {
+  console.error('agents failed');
+  process.exit(1);
+} else if (args[0] === 'agents') {
+  // Without --all, \`claude agents --json\` lists only the sessions that run.
+  console.log(JSON.stringify(args.includes('--all') ? agents : agents.filter(agent => agent.state !== 'stopped')));
 } else if (args[0] === 'stop') {
   const agent = agents.find(agent => agent.id === args[1]);
   if (!agent) { console.error('No background session ' + args[1]); process.exit(1); }
@@ -285,7 +289,9 @@ test('send resumes the saved session of each tool in its folder', async (t) => {
 
   const claude = JSON.parse((await runCli(['send', `claude-${sessions.claude}`, '--all', '--json'])).output);
   assert.equal(claude.error, undefined, claude.error);
-  assert.deepEqual(claudeCalls()[0], { cwd: repo, args: ['--bg', '--resume', sessions.claude, '--', '--all'] });
+  // The session does not run, so vstack checks that, then resumes it.
+  assert.deepEqual(claudeCalls().map(({ args }) => args[0]), ['agents', '--bg', 'agents']);
+  assert.deepEqual(claudeCalls()[1], { cwd: repo, args: ['--bg', '--resume', sessions.claude, '--', '--all'] });
   assert.deepEqual(claude, { run_id: claude.run_id, session_id: sessions.claude, name: 'Saved session' });
   assert.equal(record(claude.run_id).background_id, '1234abcd');
 
@@ -297,10 +303,12 @@ test('send resumes the saved session of each tool in its folder', async (t) => {
     { threadId: 'thread-saved', sandbox: 'workspace-write', approvalPolicy: 'never' });
   assert.equal(calls.find(message => message.method === 'turn/start').params.input[0].text, 'Continue? $(false)');
   assert.deepEqual(codex, { run_id: codex.run_id, session_id: 'thread-saved', name: 'Saved thread' });
+  // The watcher tells Lumi when one of these sessions ends a turn.
+  assert.deepEqual([...startedSessions()].sort(), [`claude-${sessions.claude}`, 'codex-thread-saved']);
 });
 
-test('a Claude follow-up that starts a copy records the copy, so stop leaves the original running', async (t) => {
-  const { home, repo, record, claudeCalls, agents, addAgent } = fixture(t);
+test('a Claude follow-up to a running session starts no copy and names the session for SendMessage', async (t) => {
+  const { home, repo, claudeCalls, agents, addAgent } = fixture(t);
   const original = 'abcdef12-0000-4000-8000-000000000000';
   mkdirSync(join(home, 'status'), { recursive: true });
   writeFileSync(join(home, 'status', `claude-${original}.json`), JSON.stringify({
@@ -309,16 +317,21 @@ test('a Claude follow-up that starts a copy records the copy, so stop leaves the
   }));
   addAgent({ id: 'abcdef12', cwd: repo, kind: 'background', sessionId: original, name: 'Original', state: 'working' });
 
-  const sent = JSON.parse((await runCli(['send', `claude-${original}`, '--name', '--json'])).output);
-  assert.equal(sent.error, undefined, sent.error);
-  assert.deepEqual(claudeCalls()[0].args, ['--bg', '--resume', original, '--', '--name']);
-  const copy = agents()[1];
-  assert.match(readFileSync(record(sent.run_id).log, 'utf8'), /abcdef12[\s\S]*backgrounded/);
-  assert.deepEqual([record(sent.run_id).background_id, sent.session_id], [copy.id, copy.sessionId]);
+  const sent = await runCli(['send', `claude-${original}`, 'Keep the fix in the CLI', '--json']);
+  assert.equal(sent.code, 1);
+  assert.match(JSON.parse(sent.output).error, /"Original" is running.*SendMessage to "Original"/);
+  assert.deepEqual(claudeCalls().map(({ args }) => args[0]), ['agents']);
+  assert.equal(agents().length, 1);
+  assert.equal(existsSync(join(home, 'runs')), false);
 
-  assert.equal((await runCli(['stop', sent.run_id])).code, 0);
-  assert.deepEqual(claudeCalls().at(-1).args, ['stop', copy.id]);
-  assert.equal(agents()[0].state, 'working');
+  // When vstack cannot read the list, it cannot tell, so it starts nothing.
+  process.env.FAKE_AGENTS_FAIL = '1';
+  t.after(() => { delete process.env.FAKE_AGENTS_FAIL; });
+  agents().splice(0);
+  const unknown = await runCli(['send', `claude-${original}`, 'Keep the fix in the CLI', '--json']);
+  assert.match(JSON.parse(unknown.output).error, /cannot tell whether the session is running/);
+  assert.equal(claudeCalls().some(({ args }) => args[0] === '--bg'), false);
+  assert.equal(existsSync(join(home, 'runs')), false);
 });
 
 test('a Codex follow-up on a thread in use elsewhere returns the reason from Codex', async (t) => {

@@ -59,6 +59,7 @@ test("Claude writes one status file through a turn and ignores informational not
     updated_at: status.updated_at,
     last_line: "",
     transcript_path: transcript,
+    interrupted: false,
   });
   assert.equal(new Date(status.updated_at).toISOString(), status.updated_at);
 
@@ -73,6 +74,9 @@ test("Claude writes one status file through a turn and ignores informational not
   assert.equal(stopped.last_line, "🙂".repeat(200));
   run("claude", { ...input, hook_event_name: "Notification", notification_type: "idle_prompt" });
   assert.deepEqual(read("claude", input.session_id), stopped);
+  // A question before a closing line stays in the saved text.
+  run("claude", { ...input, hook_event_name: "Stop", last_assistant_message: "Done.\n\nDo you want a PR?\nI can open one today." });
+  assert.equal(read("claude", input.session_id).last_line, "Do you want a PR?\nI can open one today.");
 
   const directory = statusDirectory(home);
   const file = `claude-${input.session_id}.json`;
@@ -108,6 +112,9 @@ test("Codex keeps the Stop reply and goes idle on Interrupt", (t) => {
   const interrupted = read("codex", input.session_id);
   assert.equal(interrupted.state, "idle");
   assert.equal(interrupted.last_line, stopped.last_line);
+  // The old question is not a new one, so the inbox can tell.
+  assert.equal(interrupted.interrupted, true);
+  assert.equal(stopped.interrupted, false);
 });
 
 test("the hook exits quietly on invalid input and status write failures", (t) => {

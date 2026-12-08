@@ -92,10 +92,20 @@ function findSession(sessions: Session[], id: string): Session {
   return matches[0];
 }
 
+// A turn that ends by asking the user: a question in one of the last two sentences, as in
+// "Should I merge? I would.", or a last sentence that tells the user to reply, as in "Reply A or B."
+export function asksUser(line: string): boolean {
+  // A link becomes one word. Its query string is no question, and the period after it still ends the sentence.
+  const sentences = line.replace(/\bhttps?:\/\/[^\s)\]]*[^\s.,;:!?)\]]/giu, 'link')
+    .split(/(?<=[.!?？。])\s+|\n/u).map(sentence => sentence.trim()).filter(Boolean);
+  return sentences.slice(-2).some(sentence => /[?？]/u.test(sentence)) ||
+    /^\W*(reply|answer|choose|pick|confirm|approve|say)\b/iu.test(sentences.at(-1) ?? '');
+}
+
 async function readInbox(sessions: Session[], github: GitHub): Promise<Inbox> {
   const inbox: Inbox = { 'Needs you': [], 'In progress': [], 'New': [], github_errors: [] };
   for (const session of sessions) {
-    const asksQuestion = session.state === 'idle' && /[?？][\s*`\])]*$/u.test(session.last_line);
+    const asksQuestion = session.state === 'idle' && !session.interrupted && asksUser(session.last_line);
     const group = session.state === 'needs_input' || asksQuestion ? 'Needs you' :
       session.state === 'working' ? 'In progress' : 'New';
     inbox[group].push({ kind: 'session', ...session });
@@ -151,6 +161,7 @@ function sessionDetails(session: SessionStatus, transcript?: Transcript | null):
     `Repo ${session.repo ?? 'none'}`, `Branch ${session.branch ?? 'none'}`,
     `Updated ${session.updated_at}`, `Last line ${session.last_line || 'none'}`,
   ];
+  if (session.interrupted) lines.push('The user stopped the last turn. The last line is from an earlier turn.');
   if (transcript === null) lines.push('Transcript not found.');
   else if (transcript) {
     lines.push(`Task ${transcript.task ?? 'none'}`,

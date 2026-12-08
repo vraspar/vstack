@@ -30,6 +30,8 @@ const lumiLabel = 'com.github.vraspar.vstack.lumi';
 const lumiAgent = join(home, 'Library/LaunchAgents', `${lumiLabel}.plist`);
 const lumiSettings = ['PATH', 'VSTACK_HOME', 'VSTACK_CODEX', 'LUMI_CHANNELS', 'LUMI_IMESSAGE_TO'];
 const lumiSessions = ['lumi', 'lumi-watcher'];
+const imessageChannel = 'plugin:imessage@claude-plugins-official';
+const lumiConfig = () => join(resolve(vstackHome()), 'lumi.json');
 const shell = basename(process.env.SHELL ?? 'sh');
 const configDir = (path: string | undefined, fallback: string) => path && isAbsolute(path) ? path : fallback;
 const bashLogin = ['.bash_profile', '.bash_login', '.profile'].map(path => join(home, path));
@@ -243,16 +245,26 @@ function tmux(...args: string[]) {
 // The watcher has its own session, so session lumi ends when Claude Code ends.
 // VSTACK_LUMI tells the status hook that a session is Lumi, so Lumi never shows in its own inbox.
 function startLumi(): void {
+  // The settings in the environment win. Without them, Lumi uses the address that `vstack setup` saved,
+  // with the iMessage channel.
+  const saved = savedAddress();
+  const channels = process.env.LUMI_CHANNELS?.trim() ? process.env.LUMI_CHANNELS.split(/\s+/).filter(Boolean) :
+    saved ? [imessageChannel] : [];
+  // Lumi texts only through the iMessage channel, so the address counts only when that channel is on.
+  // An address set in the shell still lets the watcher text sign-in warnings.
+  const imessage = channels.some(channel => channel.startsWith('plugin:imessage@'));
+  const textTo = process.env.LUMI_IMESSAGE_TO?.trim() || (imessage ? saved : undefined);
+  const address = imessage ? textTo : undefined;
   // An unset Lumi setting is passed as empty, so a running tmux server cannot hand Lumi an old value.
-  const env = [...lumiSettings.flatMap(name => process.env[name] || name.startsWith('LUMI_') ?
-    ['-e', `${name}=${process.env[name] ?? ''}`] : []), '-e', 'VSTACK_LUMI=1'];
+  const values: Record<string, string | undefined> = {
+    ...Object.fromEntries(lumiSettings.map(name => [name, process.env[name]])),
+    LUMI_CHANNELS: channels.join(' '), LUMI_IMESSAGE_TO: textTo ?? '',
+  };
+  const env = [...lumiSettings.flatMap(name => values[name] || name.startsWith('LUMI_') ?
+    ['-e', `${name}=${values[name] ?? ''}`] : []), '-e', 'VSTACK_LUMI=1'];
   // The prompt is the skill without its front matter, so it does not start with a dash, plus one line
   // with the user's own iMessage address. Lumi texts briefs only to that address. tmux refuses a
   // command of about 16 KB or more, so keep the skill short.
-  const channels = process.env.LUMI_CHANNELS?.split(/\s+/).filter(Boolean) ?? [];
-  // Lumi texts only through the iMessage channel, so the address counts only when that channel is on.
-  const address = channels.some(channel => channel.startsWith('plugin:imessage@')) ?
-    process.env.LUMI_IMESSAGE_TO?.trim() : undefined;
   const skill = readFileSync(join(repo, 'skills/lumi/SKILL.md'), 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
   const prompt = `${skill}\n\n${address ? `The user's iMessage address: ${address}` : "The user's iMessage address is not set."}\n`;
   const allowed = [
@@ -347,9 +359,50 @@ function uninstall(): void {
   console.log('vstack is uninstalled.');
 }
 
-function setup(choices: string[]): void {
+// `vstack setup` saves the user's own iMessage address here, so Lumi needs no shell setting.
+function savedAddress(): string | undefined {
+  try {
+    const value = JSON.parse(readFileSync(lumiConfig(), 'utf8')).imessage_to;
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveAddress(address: string): void {
+  const path = lumiConfig();
+  if (address.toLowerCase() === 'off') {
+    rmSync(path, { force: true });
+    console.log('Removed the saved iMessage address. Restart Lumi to apply it. An address in your shell still wins.');
+    return;
+  }
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, JSON.stringify({ imessage_to: address }) + '\n', { mode: 0o600 });
+  console.log(`Lumi will text its briefs to ${address}. If you have not yet, install the iMessage plugin with ` +
+    `/plugin install ${imessageChannel.slice('plugin:'.length)} in Claude Code, and give your terminal Full Disk Access. ` +
+    'Restart Lumi to apply the address.');
+}
+
+// Asks only in a terminal. A script or an agent gets no question.
+function askAddress(): void {
+  if (!process.stdin.isTTY) {
+    console.log('To have Lumi text you its briefs, run vstack setup in a terminal.');
+    return;
+  }
+  const current = savedAddress();
+  const question = current ?
+    `Lumi texts its briefs to ${current}. Type a new iMessage address, off to remove it, or press Enter to keep it: ` :
+    'Lumi can text you its briefs by iMessage. Type your own iMessage address (phone or email), or press Enter to skip: ';
+  const result = spawnSync('/bin/bash', ['-c', 'read -r -p "$0" line && printf %s "$line"', question],
+    { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] });
+  const answer = result.stdout?.trim();
+  if (answer) saveAddress(answer);
+}
+
+function setup(choices: string[], address?: string): void {
   if (choices.includes('rules')) installRules();
   if (choices.includes('hooks')) installHooks();
+  if (address) saveAddress(address);
   console.log('vstack setup is complete.');
 }
 
@@ -373,7 +426,10 @@ export function runInstallCommand(args: string[]): number | undefined {
       if (result.status !== 0) throw new Error('vstack could not update the checkout.');
       installRules(true);
     }
-    if (command === 'setup') setup(['rules', 'hooks']);
+    if (command === 'setup') {
+      setup(['rules', 'hooks']);
+      askAddress();
+    }
     if (command === 'uninstall') uninstall();
     return 0;
   } catch (error) {
@@ -386,7 +442,10 @@ if (import.meta.main) {
   const [, , command, ...args] = process.argv;
   try {
     if (command === 'install') install();
-    else if (command === 'setup') setup(args);
+    else if (command === 'setup') {
+      const at = args.indexOf('--imessage');
+      setup(at < 0 ? args : args.slice(0, at), at < 0 ? undefined : args[at + 1]?.trim());
+    }
     else throw new Error('Run install.sh to install vstack.');
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'Cannot install vstack.');

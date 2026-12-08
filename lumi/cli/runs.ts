@@ -2,7 +2,7 @@ import { execFile, fork, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -85,7 +85,7 @@ async function defaultRef(repo: string): Promise<string> {
   throw new Error('Cannot find the default branch.');
 }
 
-function writeAtomic(path: string, content: string): void {
+export function writeAtomic(path: string, content: string): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 });
@@ -114,6 +114,30 @@ function openLog(id: string): { log: string; fd: number } {
   return { log, fd: openSync(log, 'wx', 0o600) };
 }
 
+// The sessions that vstack started or sent a message to, as `<tool>-<session ID>`. The watcher tells
+// Lumi when one of them ends a turn.
+export function startedSessions(): Set<string> {
+  const directory = join(resolve(vstackHome()), 'runs');
+  const ids = new Set<string>();
+  let files: string[];
+  try {
+    files = readdirSync(directory).filter(file => file.endsWith('.json'));
+  } catch {
+    return ids;
+  }
+  for (const file of files) {
+    try {
+      const run: Partial<Run> = JSON.parse(read(join(directory, file)));
+      if ((run.tool === 'claude' || run.tool === 'codex') && typeof run.session_id === 'string') {
+        ids.add(`${run.tool}-${run.session_id}`);
+      }
+    } catch {
+      // A record can be partly written or damaged.
+    }
+  }
+  return ids;
+}
+
 export async function startRun(tool: Tool, repo: string, task: string, name = taskName(task)): Promise<Run> {
   const id = randomUUID();
   const worktree = join(resolve(vstackHome()), 'worktrees', id);
@@ -137,16 +161,28 @@ export async function startRun(tool: Tool, repo: string, task: string, name = ta
 export async function sendMessage(session: SessionStatus, message: string): Promise<Run> {
   const id = randomUUID();
   if (session.tool === 'codex') return launchCodex(id, session.cwd, { text: message, threadId: session.session_id });
+  // `claude --bg --resume` on a running session starts a copy that edits the same files. A running
+  // session takes a message from another session, which Lumi sends with SendMessage.
+  // Without the list, vstack cannot tell, so it starts nothing.
+  const agents = await listClaudeAgents().catch(() => {
+    throw new Error('Cannot read `claude agents --json`, so vstack cannot tell whether the session is running. Try again.');
+  });
+  const live = agents.find(agent => agent.sessionId === session.session_id);
+  if (live) {
+    const name = live.name ? ` "${live.name}"` : '';
+    throw new Error(`The session${name} is running, so vstack does not start a copy. Send the message with SendMessage to${name || ' it'}.`);
+  }
   return launchClaude(id, session.cwd, withPrompt(['--bg', '--resume', session.session_id], message), session.cwd, null);
 }
 
+async function listClaudeAgents(): Promise<Agent[]> {
+  const agents = JSON.parse((await exec('claude', ['agents', '--json'])).stdout);
+  if (!Array.isArray(agents)) throw new Error('claude agents returned no list.');
+  return agents;
+}
+
 async function claudeAgents(): Promise<Agent[]> {
-  try {
-    const agents = JSON.parse((await exec('claude', ['agents', '--json'])).stdout);
-    return Array.isArray(agents) ? agents : [];
-  } catch {
-    return [];
-  }
+  return listClaudeAgents().catch(() => []);
 }
 
 // Lumi runs with VSTACK_LUMI set, so its own status hook writes nothing. A session that Lumi starts

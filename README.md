@@ -34,7 +34,7 @@ Lumi keeps one inbox of your Claude Code sessions, your Codex sessions, and your
 
 On request, Lumi starts a new Claude Code or Codex session on a fresh branch in its own worktree, sends a message to an existing session, or stops a run it started. Each session it starts shows up by name in the Claude app or the Codex app. It never merges, labels, or posts on GitHub; merging stays with you.
 
-The watcher checks the inbox every 60 seconds without using a model. When something new needs you, it wakes Lumi, and Lumi texts you a short brief: which session, what it works on, and what it needs from you. Reply in the chat and Lumi passes your words on, or open the session yourself. Lumi also checks your Remote Control sessions on other machines when you ask for the inbox or when the watcher wakes it, and tells you when one waits for you. Each check with new items starts one Lumi turn. Lumi writes one brief per item. Nothing uses a model while nothing changes. If Lumi's Claude Code sign-in ends within two days, or Lumi is signed out, the watcher warns you itself by iMessage if you set `LUMI_IMESSAGE_TO`, also after a sign-out. Without an address, Lumi shows the advance warning in its session while it is still signed in.
+The watcher checks the inbox every 60 seconds without using a model. When something new needs you, it wakes Lumi, and Lumi texts you a short brief: which session, what it works on, and what it needs from you. Reply in the chat and Lumi passes your words on, also into a busy Claude Code session, or open the session yourself. A busy Codex thread cannot take a message, so Lumi tells you to open it in the Codex app. When a session that Lumi started finishes a turn, Lumi texts you a short receipt with the result. Lumi also checks your Remote Control sessions on other machines when you ask for the inbox or when the watcher wakes it, and tells you when one waits for you. Each check with new items starts one Lumi turn. Lumi writes one brief per item. Nothing uses a model while nothing changes. If Lumi's Claude Code sign-in ends within two days, or Lumi is signed out, the watcher warns you itself by iMessage if you set `LUMI_IMESSAGE_TO`, also after a sign-out. Without an address, Lumi shows the advance warning in its session while it is still signed in.
 
 ### Your existing subscriptions, no API keys
 
@@ -51,7 +51,7 @@ Install the plugins in Claude Code:
 /plugin install discord@claude-plugins-official
 ```
 
-Set `LUMI_CHANNELS` and `LUMI_IMESSAGE_TO` in your shell profile before you start Lumi. `LUMI_IMESSAGE_TO` is your own iMessage address. With it, Lumi texts its briefs only to you and acts only on your iMessages. Without it, Lumi sends no iMessage and writes its briefs in its session in the Claude app.
+In a terminal, `vstack setup` asks for your own iMessage address and saves it. Lumi then texts its briefs only to you and acts only on your iMessages. Without an address, Lumi sends no iMessage and writes its briefs in its session in the Claude app. To add Discord, set `LUMI_CHANNELS` in your shell profile; `LUMI_CHANNELS` and `LUMI_IMESSAGE_TO` there win over the saved address.
 
 ```bash
 export LUMI_CHANNELS="plugin:imessage@claude-plugins-official plugin:discord@claude-plugins-official"

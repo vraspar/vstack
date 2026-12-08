@@ -42,12 +42,12 @@ function inbox(needs: Inbox['Needs you'], github_errors: string[] = []): Inbox {
 }
 
 // Each check returns the line it woke Lumi with, if any.
-function watcher(wake: (line: string) => void = () => {}) {
+function watcher(wake: (line: string) => void = () => {}, options?: Parameters<typeof watchNeedsYou>[1]) {
   let sent: string | undefined;
   const check = watchNeedsYou(line => {
     wake(line);
     sent = line;
-  });
+  }, options);
   return (value: Inbox) => {
     sent = undefined;
     check(value);
@@ -113,6 +113,42 @@ test('a GitHub read error keeps the last PR view and does not hide a new session
   assert.equal(startedOffline(inbox([], errors)), undefined);
   assert.equal(startedOffline(inbox([pr])), undefined);
   assert.equal(startedOffline(inbox([pr, ready])), `${alertMark} New: sample/project#2 is ready to merge`);
+});
+
+test('a restarted watcher wakes Lumi for items that arrived while it was down, and not again for delivered ones', () => {
+  const statePath = join(home, 'restart', 'watcher.json');
+  // Without a saved state, the first check only records the state.
+  assert.equal(watcher(undefined, { statePath })(inbox([session])), undefined);
+  // After a restart, the item that arrived meanwhile is new, and the delivered one is not.
+  assert.equal(watcher(undefined, { statePath })(inbox([session, question, pr])),
+    `${alertMark} New: claude-waiting-question asked a question in sample/project; sample/project#1 needs your review`);
+  assert.equal(watcher(undefined, { statePath })(inbox([session, question, pr])), undefined);
+  // A failed wake saves nothing, so the next watcher sends the item again.
+  const failing = watcher(() => { throw new Error("can't find session: lumi"); }, { statePath });
+  assert.throws(() => failing(inbox([session, question, pr, ready])), /can't find session/);
+  assert.equal(watcher(undefined, { statePath })(inbox([session, question, pr, ready])),
+    `${alertMark} New: sample/project#2 is ready to merge`);
+  // The same question in a new turn while the watcher was down is new.
+  assert.equal(watcher(undefined, { statePath })(inbox([session, { ...question, updated_at: '2026-12-04T11:00:00Z' }, pr, ready])),
+    `${alertMark} New: claude-waiting-question asked a question in sample/project`);
+});
+
+test('a session that vstack started wakes Lumi with Done each time it ends a turn', () => {
+  const started = () => new Set(['claude-started-run']);
+  const run = { ...session, session_id: 'started-run', state: 'idle', last_line: 'The patch is ready.' } as const;
+  const mine = { ...run, session_id: 'my-own-session' } as const;
+  const newGroup = (...items: Inbox['New']) => ({ ...inbox([]), 'New': items });
+  const check = watcher(undefined, { started });
+  assert.equal(check(newGroup(run, mine)), undefined);
+  assert.equal(check(newGroup(run, mine)), undefined);
+  // The next turn end has a new update time. A session that vstack did not start sends nothing.
+  assert.equal(check(newGroup({ ...run, updated_at: '2026-12-04T11:00:00Z' }, { ...mine, updated_at: '2026-12-04T11:00:00Z' })),
+    `${alertMark} Done: claude-started-run ended a turn in sample/project`);
+  // A started session that asks a question is a Needs you item, not a Done one.
+  assert.equal(check({ ...inbox([{ ...run, last_line: 'Open the PR?', updated_at: '2026-12-04T12:00:00Z' }]) }),
+    `${alertMark} New: claude-started-run asked a question in sample/project`);
+  assert.equal(check({ ...newGroup({ ...run, updated_at: '2026-12-04T13:00:00Z' }), 'Needs you': [pr] }),
+    `${alertMark} New: sample/project#1 needs your review | Done: claude-started-run ended a turn in sample/project`);
 });
 
 test('a wake types the line into the pane of session =lumi, then presses Enter, and fails without that session', (t) => {
