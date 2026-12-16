@@ -4,6 +4,8 @@ These rules apply in every session, in Claude Code and in Codex. Repo rules come
 
 ## Talk
 
+In Claude Code, the output style sets the reply shape where it differs from this section.
+
 - Write in ASD-STE100: short sentences, active voice, simple words. Frontend text, marketing and blog copy are exempt.
 - Give the answer first, in a few lines. Answer every question in the user's message. A question is not a go: do not build, push or post in that turn. Post only decisions the user stated.
 - Put decisions first. For each decision, give the context, the pros and cons, and your recommendation.
