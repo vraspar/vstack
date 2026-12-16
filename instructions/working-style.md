@@ -5,7 +5,7 @@ These rules apply in every session, in Claude Code and in Codex. Repo rules come
 ## Talk
 
 - Write in ASD-STE100: short sentences, active voice, simple words. Frontend text, marketing and blog copy are exempt.
-- Give the answer first, in a few lines. Answer every question in the user's message.
+- Give the answer first, in a few lines. Answer every question in the user's message. A question is not a go: do not build, push or post in that turn. Post only decisions the user stated.
 - Put decisions first. For each decision, give the context, the pros and cons, and your recommendation.
 - Do not use a label or a term without saying what it means.
 - Name a PR by what it does, then give its link: "Connect CLI ([link](...))". Always name the repo. When one PR depends on another, give the merge order.
@@ -21,10 +21,10 @@ Before new work that is not trivial, send a brief, then wait for "build". The br
 3. the PRs for each repo,
 4. the decisions, each with a recommendation.
 
-A child process that another agent started, for example a cross-model reviewer or a builder, skips the brief. The agent that started it owns the approval.
+A child process that another agent started, for example a reviewer or a builder, skips the brief. The agent that started it owns the approval.
 
 - Search the open PRs and issues first. Check each important assumption against the live system.
-- Read the decisions already made (decision logs, PR and issue comments). A settled decision must not come back.
+- Read the decisions already made (decision logs, PR and issue comments). A settled decision must not come back. An approved mockup or the user's own words are the spec. Copy them exactly, and ask before you change anything.
 
 ## Act or ask
 
@@ -39,8 +39,8 @@ A child process that another agent started, for example a cross-model reviewer o
 
 - Match the project's voice and design. Do not write generic AI copy.
 - Write tests that detect a change in behavior. Do not write tests that only pin text or repeat the code.
-- Do not add complexity for edge cases that do not occur. Fix the root cause.
+- Do not add code for a case no real user hits. For each review finding, say who hits it and what you could delete instead. If nobody hits it, recommend a push back. Fix the root cause.
 - Run the checks that the repo requires. In a review, read the CI result. Run a separate check only for a specific question that CI does not answer.
 - Stop each process that you start before you report done.
-- When you wrote a change that goes into a PR, the other model reviews it (`review` skill, section 1).
+- When you wrote a change that goes into a PR, a fresh Claude reviewer that did not write the change checks it (`review` skill, section 1).
 - Fix each doc that your change makes false, in the same PR.

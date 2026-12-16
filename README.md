@@ -60,13 +60,15 @@ export LUMI_IMESSAGE_TO="you@example.com"
 
 Then run `vstack lumi` or `vstack lumi --always-on`. Restart Lumi to apply changed settings. See [lumi/README.md](lumi/README.md) for channel setup details and how to restart.
 
-### Cross-model review, learning, and shared rules
+### Review, learning, and shared rules
 
 Alongside Lumi, vstack adds three pieces that both Claude Code and Codex share:
 
-- **Cross-model review (`/vstack:review`)**: A strict, evidence-based review of a PR, a local change, or another review (code, PR text, comments, docs, and UX). The other model reviews each change: Codex reviews Claude's work, and Claude reviews Codex's. It sorts findings by impact (blocking, should fix, low-stakes, nit, noise) and reads CI results instead of rerunning CI.
+- **Review (`/vstack:review`)**: A strict, evidence-based review of a PR, a local change, or another review (code, PR text, comments, docs, and UX). A fresh Claude reviewer that did not write the change checks it. It sorts findings by impact (blocking, should fix, low-stakes, nit, noise) and reads CI results instead of rerunning CI.
 - **Learning loop (`/vstack:learn`)**: Finds what you corrected in your sessions and proposes one lasting fix per lesson (a hook or check first, then a rule, then memory). Weekly, it merges duplicates and keeps files small. Nothing changes without your yes.
 - **Shared working style (`instructions/working-style.md`)**: One rules file that both tools read in every session: how to write, when to ask, and what to show you. Each repo keeps its own rules; vstack holds only personal rules.
+
+Two extras are for Claude Code only, and the installer does not add or remove them. To use the output style, link `output-styles/text-me.md` into `~/.claude/output-styles` and set `outputStyle` to `Text Me`. To get a prompt before an agent adds the paid `ci` label to a PR, add a `PreToolUse` hook for `Bash` that runs `node /path/to/vstack/hooks/ci-label.ts`.
 
 ## Commands
 
@@ -90,7 +92,7 @@ Alongside Lumi, vstack adds three pieces that both Claude Code and Codex share:
 ## Docs
 
 - [skills/lumi/SKILL.md](skills/lumi/SKILL.md) - Lumi skill
-- [skills/review/SKILL.md](skills/review/SKILL.md) - cross-model review skill
+- [skills/review/SKILL.md](skills/review/SKILL.md) - review skill
 - [skills/learn/SKILL.md](skills/learn/SKILL.md) - session learning skill
 - [instructions/working-style.md](instructions/working-style.md) - shared personal rules for Claude Code and Codex
 - [lumi/README.md](lumi/README.md) - Lumi and channel setup

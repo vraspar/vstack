@@ -1,19 +1,18 @@
 ---
 name: review
-description: Review a PR, a local change or an existing review with strict, evidence-based standards. Covers the code, the PR title and description, code comments, docs, UX and useful nits, and sorts the findings into five tiers plus owner decisions. Use for petty or strict reviews, re-reviews, reviews of a review, and second-model reviews of another agent's change.
+description: Review a PR, a local change or an existing review with strict, evidence-based standards. Covers the code, the PR title and description, code comments, docs, UX and useful nits, and sorts the findings into five tiers plus owner decisions. Use for petty or strict reviews, re-reviews, reviews of a review, and reviews of another agent's change.
 ---
 
 # Review
 
 Find every real problem in the change, the small ones too. Do not invent findings. Do not make a finding more severe than it is. There is no quota. If nothing is wrong, say so in one line.
 
-Do not edit the change. Do not approve, request changes or merge. Post only when the user asks.
+Do not edit the change. Do not approve, request changes or merge. When the user asks for a review of a PR, post it by default, then give the link. Hold it only when the user says so.
 
 ## 1. Who reviews
 
-If you wrote the change, do not review it yourself. Start one reviewer from the other tool for each round:
-- A Claude Code change goes to `codex exec`. For a local change outside git, add `--skip-git-repo-check`.
-- A Codex change goes to `claude -p`.
+If you wrote the change, do not review it yourself. A fresh Claude reviewer that did not write the change checks it, one for each round. Never use Codex for a review.
+- In Claude Code, start a new subagent, not a fork. In Codex, run `claude -p`.
 - Give the reviewer the path of this skill and these inputs: the repo and the PR number (or the old and new files for a local change), the base and head SHAs, the PR text, and the earlier decisions. In a later round, also give the round number, the last review draft and the changes since that review.
 - Ask for a draft only. The reviewer does not post, edit, commit or push.
 
