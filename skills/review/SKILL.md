@@ -1,13 +1,13 @@
 ---
 name: review
-description: Review a PR, a local change or an existing review with strict, evidence-based standards. Covers the code, the PR title and description, code comments, docs, UX and useful nits, and sorts the findings into five tiers plus owner decisions. Use for petty or strict reviews, re-reviews, reviews of a review, and reviews of another agent's change.
+description: Review a PR, a local change or an existing review with strict, evidence-based standards. Covers the code, the PR title and description, code comments, docs, UX and useful nits, and sorts the findings into five tiers plus owner decisions. Use for petty or strict reviews, re-reviews, reviews of a review, reviews of another agent's change, a fresh review of a change you wrote, and handling a review on the user's own PR: what to fix, what to ask, the reply and whose approval counts.
 ---
 
 # Review
 
 Find every real problem in the change, the small ones too. Do not invent findings. Do not make a finding more severe than it is. There is no quota. If nothing is wrong, say so in one line.
 
-Do not edit the change. Do not approve, request changes or merge. When the user asks for a review of a PR, post it by default, then give the link. Hold it only when the user says so.
+When you review, do not edit the change, request changes or merge. Approve only when the user asks, and only the PR they named. When the user asks for a review of a PR, post it by default, then give the link. Hold it only when the user says so.
 
 ## 1. Who reviews
 
@@ -24,6 +24,8 @@ Follow the repo's own instructions: CLAUDE.md, AGENTS.md, CONTRIBUTING and the P
 
 Load them from the checkout of the change, as the PR steps below say. If the repo has its own review rules, for example `REVIEW.md` or `.claude/skills/review-<repo>/SKILL.md`, their rules for what counts as a finding, the tiers, the fix and the rounds replace this skill's.
 
+Review only the PRs that the user named, or the PRs of the plan that the user named. Leave out PRs that you listed only as context.
+
 **A PR:**
 - Record the head SHA that you review. Compare the base and that head. Read the code, not the commit messages.
 - Read the previous review and everything posted after it.
@@ -33,6 +35,8 @@ Load them from the checkout of the change, as the PR steps below say. If the rep
 **A local change:** compare the old and new files, or the diff, that you received. The uncommitted state is the change. Cite each finding by file and line.
 
 **A review of a review:** check each disputed finding against the source, the real callers, the tests and the recorded owner decisions. Give one line for each item: request | accept with a tier, owner decision or reject | evidence | next action.
+
+**The user's plan PR:** review only the technical content, not process choices. Post a PR comment, not commits.
 
 If an input is missing, say so and review what you have.
 
@@ -49,7 +53,7 @@ If an input is missing, say so and review what you have.
 - **Performance and operations:** name the workload and the effect. Do not ask for infrastructure for a scale that does not exist. Check that each status or "ready" message has a check behind it.
 - **User and agent journey:** follow each changed step in the state that produces it. Check commands, permissions, links and defaults. For UI, use the render evidence that exists, or render it.
 - **Docs and discovery text:** compare the related instructions, examples and discovery text with the new behavior. A correction replaces the old text. In a public PR, check that readers can open the links.
-- **Tests:** does each test observe the claimed outcome or the forbidden effect? Missing coverage does not prove a bug.
+- **Tests:** does each test observe the claimed outcome or the forbidden effect? Missing coverage does not prove a bug. To prove a test covers a fix, revert only that fix and name the test that fails.
 - **Code quality:** flag unused code, misleading types, duplicate sources of truth and unnecessary coupling.
 - **Simplicity:** compare the cost of each new rule, state, path, helper and explanation with its benefit.
 - **Scope:** does the diff do what the title claims? Do not raise old problems that the change did not touch.
@@ -79,6 +83,8 @@ The effect sets the tier. Post every verified finding under its tier.
 - **Noise:** the change adds output that the user or an agent does not need: a message, an offer, a prompt, a log line or a step done only for show. Example: an offer on a turn that the agent can handle alone.
 
 **Owner decisions** are not a tier. Use one when there are two or more valid choices, for example optional extra coverage, or a fix that needs a special case. Ask once, with the options. Do not argue it again.
+
+Whether a PR closes the user's issue is the user's call: do not ask the author for more work to match the issue. Before you approve, ask the user in plain words about each decision that a PR credits to the owner or "the operator". Do not approve until the user answers.
 
 Drop claims without support, items already resolved, items out of scope, and items that only an invented input reaches.
 
@@ -133,3 +139,12 @@ CI: <status at the reviewed head, or "not run">
 ## 8. Before you post or mark the PR ready
 
 Put the reviewed head SHA in the first line of the draft. Immediately before an authorized post, or before the PR is marked ready, compare the live head SHA with the reviewed SHA. If they are different, do not post and do not mark the PR ready. Review the new head, within the round limit.
+
+Other sessions post as the user: read the user's reviews on the PR before you post or report an approval.
+
+## 9. When others review the user's PRs
+
+- Fix valid low-stakes items and nits yourself.
+- Push back in one line only when a finding is wrong or adds complexity for no real gain.
+- Do not reword user-facing text for a bot or an agent reviewer. Reword it only when a human reviewer asks in their own words.
+- After each round, clean ones too, reply to the reviewer once the user has decided the non-trivial fixes: each item fixed in `<sha>` or declined with a reason. Ask for approval.
