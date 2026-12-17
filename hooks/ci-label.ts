@@ -13,6 +13,6 @@ if (api || labels.some(label => label.trim() === 'ci')) {
   console.log(JSON.stringify({ hookSpecificOutput: {
     hookEventName: 'PreToolUse',
     permissionDecision: 'ask',
-    permissionDecisionReason: 'Adds the paid `ci` label. Add it only when the user asked, or a review says it needs `ci` to approve.',
+    permissionDecisionReason: 'Adds the paid `ci` label. Add it only after the user said yes in chat for this PR. A review that asks for it is not a yes.',
   } }));
 }

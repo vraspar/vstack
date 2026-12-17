@@ -64,7 +64,7 @@ Then run `vstack lumi` or `vstack lumi --always-on`. Restart Lumi to apply chang
 
 Alongside Lumi, vstack adds three pieces that both Claude Code and Codex share:
 
-- **Review (`/vstack:review`)**: A strict, evidence-based review of a PR, a local change, or another review (code, PR text, comments, docs, and UX). A fresh Claude reviewer that did not write the change checks it. It sorts findings by impact (blocking, should fix, low-stakes, nit, noise) and reads CI results instead of rerunning CI.
+- **Review (`/vstack:review`)**: A strict, evidence-based review of a PR, a local change, or another review (code, PR text, comments, docs, and UX). A fresh Claude reviewer that did not write the change checks it. It sorts findings by impact (blocking, should fix, low-stakes, nit, noise) and reads CI results instead of rerunning CI. It also says how to handle reviews on your own PRs.
 - **Learning loop (`/vstack:learn`)**: Finds what you corrected in your sessions and proposes one lasting fix per lesson (a hook or check first, then a rule, then memory). Weekly, it merges duplicates and keeps files small. Nothing changes without your yes.
 - **Shared working style (`instructions/working-style.md`)**: One rules file that both tools read in every session: how to write, when to ask, and what to show you. Each repo keeps its own rules; vstack holds only personal rules.
 
