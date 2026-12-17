@@ -22,10 +22,12 @@ If you did not write the change, review it yourself with the steps below.
 
 Follow the repo's own instructions: CLAUDE.md, AGENTS.md, CONTRIBUTING and the PR template. They set the repo rules, for example labels, human review, CI gates and posting tools. This skill adds no repo facts.
 
+Read them from a checkout of the change: a session that started outside the repo has not loaded them. If the repo has its own review rules, for example `REVIEW.md` or `.claude/skills/review-<repo>/SKILL.md`, their rules for what counts as a finding, the tiers, the fix and the rounds replace this skill's.
+
 **A PR:**
 - Record the head SHA that you review. Compare the base and that head. Read the code, not the commit messages.
 - Read the previous review and everything posted after it.
-- If you must check out code, use an isolated checkout, for example a temporary worktree. Do not use the user's working checkout.
+- Check out the head in an isolated checkout, for example a temporary worktree. Do not use the user's working checkout: it is often on another branch.
 - Read the CI status at the reviewed head. Do not run the suite again. If no CI run exists for that head, write "CI not run".
 
 **A local change:** compare the old and new files, or the diff, that you received. The uncommitted state is the change. Cite each finding by file and line.
@@ -57,13 +59,15 @@ If an input is missing, say so and review what you have.
 Write each finding in this order:
 1. **Trigger:** one sentence. What makes it happen in real use: a caller that runs, an input that arrives, or a state that the system reaches.
 2. **Effect:** one sentence. What happens when it occurs. For a nit, write the benefit.
-3. **Evidence and fix:** the link or file and line, and the smallest fix.
+3. **Evidence and fix:** the link or file and line, and the fix. For a blocking or should-fix finding, use the first fix that works: delete the mechanism; move the decision to the part that should make it; one general rule for several cases; or, last, a local fix with a reason. A guard stays.
 
 Before you keep a finding, try to disprove it. Check the callers, the guards, the tests and the repo rules. Check the earlier owner decisions. If the finding fails, drop it.
 
 Use the evidence that exists first. Run a test or a probe only for a specific question that CI and the existing evidence do not answer. Write the question and the result that answers it. Do not run broad suites, panels or paid calls to look thorough. Say what you reproduced, what you reasoned from the source, and what you did not verify.
 
 Findings with one cause are one finding, with the instances listed under it. When the cause is a design choice, name the choice and the alternative.
+
+If an earlier round already patched the same mechanism for the same kind of bug, do not propose another patch: put the mechanism and its root fix under Owner decisions.
 
 ## 5. Set the tier
 
