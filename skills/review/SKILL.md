@@ -27,7 +27,7 @@ Load them from the checkout of the change, as the PR steps below say. If the rep
 **A PR:**
 - Record the head SHA that you review. Compare the base and that head. Read the code, not the commit messages.
 - Read the previous review and everything posted after it.
-- Check out the head in a new worktree inside the folder where the session started, not in a temporary folder: Claude Code loads a repo's rules only from folders under the session's folder. Then read the checkout's CLAUDE.md with the Read tool, before the diff. If the session's folder is a git checkout, add the worktree to its `.git/info/exclude`. Remove the worktree after the review. Do not use the user's working checkout: it is often on another branch.
+- Check out the head in a new worktree inside the folder where the session started, not in a temporary folder: Claude Code loads a repo's rules only from folders under the session's folder. Then read a file in the checkout other than CLAUDE.md, with the Read tool, before the diff: that read makes Claude Code load the checkout's CLAUDE.md and its imports. If the session's folder is a git checkout, add the worktree to its `.git/info/exclude`. Remove the worktree after the review. Do not use the user's working checkout: it is often on another branch.
 - Read the CI status at the reviewed head. Do not run the suite again. If no CI run exists for that head, write "CI not run".
 
 **A local change:** compare the old and new files, or the diff, that you received. The uncommitted state is the change. Cite each finding by file and line.
