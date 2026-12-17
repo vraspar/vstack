@@ -22,7 +22,7 @@ If you did not write the change, review it yourself with the steps below.
 
 Follow the repo's own instructions: CLAUDE.md, AGENTS.md, CONTRIBUTING and the PR template. They set the repo rules, for example labels, human review, CI gates and posting tools. This skill adds no repo facts.
 
-Read them from a checkout of the change: a session that started outside the repo has not loaded them. If the repo has a review skill, for example `.claude/skills/review-<repo>/SKILL.md`, its rules for what counts as a finding, the tiers, the fix and the rounds replace this skill's.
+Read them from a checkout of the change: a session that started outside the repo has not loaded them. If the repo has its own review rules, for example `REVIEW.md` or `.claude/skills/review-<repo>/SKILL.md`, their rules for what counts as a finding, the tiers, the fix and the rounds replace this skill's.
 
 **A PR:**
 - Record the head SHA that you review. Compare the base and that head. Read the code, not the commit messages.
