@@ -82,7 +82,7 @@ The effect sets the tier. Post every verified finding under its tier.
 - **Nit:** no defect, but a small change with a clear benefit, for example shorter text or a clearer name. State the benefit. Do not invent a failure.
 - **Noise:** the change adds output that the user or an agent does not need: a message, an offer, a prompt, a log line or a step done only for show. Example: an offer on a turn that the agent can handle alone.
 
-**Owner decisions** are not a tier. Use one when there are two or more valid choices, for example optional extra coverage, or a fix that needs a special case. Ask once, with the options. Do not argue it again.
+**Owner decisions** are not a tier. Use one when there are two or more valid choices, for example optional extra coverage, or a fix that needs a special case. Ask once, with the options. Do not argue it again. When a finding proposes removing a feature, keep any reusable mechanism that the feature was the first to use out of that ask: raise the mechanism as its own owner decision, with keep as the default.
 
 Whether a PR closes the user's issue is the user's call: do not ask the author for more work to match the issue. Before you approve, ask the user in plain words about each decision that a PR credits to the owner or "the operator". Do not approve until the user answers.
 
